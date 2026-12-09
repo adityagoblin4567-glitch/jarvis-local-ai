@@ -1,0 +1,83 @@
+import os
+import torch
+from transformers import pipeline
+
+MODEL_ID = "ai-forever/FRIDA-Decisions-V2-1.8B"
+_decide = None
+
+
+def _get_device():
+    env_dev = os.getenv("FRIDA_DEVICE")
+    if env_dev is not None:
+        return int(env_dev) if env_dev.isdigit() else env_dev
+    return 0 if torch.cuda.is_available() else "cpu"
+
+
+def get_pipeline():
+    global _decide
+    if _decide is None:
+        dev = _get_device()
+        print(f"[FRIDA] Loading {MODEL_ID} on device={dev}...")
+        _decide = pipeline(
+            "decision",
+            model=MODEL_ID,
+            trust_remote_code=True,
+            dtype="auto",
+            device=dev,
+        )
+    return _decide
+
+
+ROUTE_CRITERIA = {
+    "email": "Write, draft, or send an email to someone",
+    "whatsapp": "Send a WhatsApp message or text to a contact",
+    "search": "Search the web or look up information on the browser",
+    "inbox": "Check Gmail, unread emails, calendar events, or schedule",
+    "hologram": "Create, show, rotate, explode, or hide a 3D hologram on screen",
+    "chat": "General conversation, jokes, explanations, or coding help",
+}
+
+
+def route(text: str):
+    decide = get_pipeline()
+    req = {
+        "state": text,
+        "questions": {
+            "intent": {
+                "type": "choice",
+                "instructions": "Choose the single best Jarvis action for the user's request.",
+                "criteria": ROUTE_CRITERIA,
+            }
+        },
+    }
+    res = decide(req)["intent"]
+    choice = res["choice"]
+    probs = res.get("probs") or res.get("probabilities") or {}
+    conf = probs.get(choice, 1.0) if isinstance(probs, dict) else 1.0
+    return choice, float(conf)
+
+
+def triage(mails: list[dict], threshold: float = 0.5):
+    decide = get_pipeline()
+    important, reply_needed = [], []
+    for m in mails:
+        state = f"From: {m.get('sender','')}\nSubject: {m.get('subject','')}\nSnippet: {m.get('snippet','')}"
+        req = {
+            "state": state,
+            "questions": {
+                "important": {
+                    "type": "noul",
+                    "instructions": "Is this email important or urgent for the user?",
+                },
+                "needs_reply": {
+                    "type": "noul",
+                    "instructions": "Does this email require a reply from the user?",
+                },
+            },
+        }
+        ans = decide(req)
+        if ans["important"]["noul"] >= threshold:
+            important.append(m)
+        if ans["needs_reply"]["noul"] >= threshold:
+            reply_needed.append(m)
+    return {"important": important, "reply_needed": reply_needed}

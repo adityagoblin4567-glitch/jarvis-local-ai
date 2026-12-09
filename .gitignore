@@ -1,0 +1,24 @@
+﻿# Google OAuth credentials & tokens (NEVER commit)
+credentials.json
+token.json
+calendar_token.json
+*token*.json
+*secret*.json
+.env
+
+# Personal SQLite memory & contact files
+*.db
+*.sqlite
+*.sqlite3
+contacts*.json
+contacts*.csv
+
+# Python & environment artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+frida-env/
+.DS_Store
+Thumbs.db

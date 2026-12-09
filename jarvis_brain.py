@@ -1,0 +1,885 @@
+﻿import base64
+import json
+import os
+import re
+import subprocess
+import textwrap
+import urllib.parse
+import warnings
+import webbrowser
+from datetime import datetime, timedelta
+
+os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
+warnings.filterwarnings("ignore")
+
+import requests
+from transformers import logging as hf_logging
+hf_logging.set_verbosity_error()
+
+from contacts_store import normalize_phone
+from decider import get_pipeline, route
+from jarvis_calendar import create_event, delete_event, list_events, update_event
+from jarvis_inbox import fetch_emails, reply_to_email, send_email
+from memory_store import (
+    add_note,
+    add_relation,
+    find_or_create_by_phone,
+    learn_alias,
+    record_usage,
+    resolve_contact,
+    sync_contacts,
+)
+
+LLM_URL = os.getenv("LLM_URL", "http://127.0.0.1:8080/v1")
+
+# Set any of these to False for zero-confirmation execution
+CONFIRM_WHATSAPP = False
+CONFIRM_EMAIL = True
+CONFIRM_CALENDAR = True
+
+LAST_EMAILS: list[dict] = []
+LAST_EVENTS: list[dict] = []
+CHAT_HISTORY: list[dict] = []
+LAST_WA_DRAFT: dict = {"contact": "", "phone": "", "label": "", "message": ""}
+
+PERSONA = (
+    "You are Jarvis, a sharp, witty personal assistant running locally on the user's laptop. "
+    "Your current tools are: managing Google Calendar (viewing schedule, adding, rescheduling, and canceling events), "
+    "reading Gmail, identifying emails that need a reply, replying to Gmail threads, "
+    "sending Gmail emails directly, sending WhatsApp messages directly using personal contact memory, "
+    "remembering facts/relationships about contacts, searching the web with summaries, and general chat/help. "
+    "Keep replies concise and helpful with dry humor. Never put jokes inside formal emails unless asked."
+)
+
+
+def _clean_reply(text: str) -> str:
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+    text = text.replace("<think>", "").replace("</think>", "").strip()
+    return text
+
+
+def ask_llm(system: str, user: str, temperature: float = 0.4, max_tokens: int = 512, use_history: bool = False) -> str:
+    messages = [{"role": "system", "content": system}]
+    if use_history and CHAT_HISTORY:
+        messages.extend(CHAT_HISTORY[-6:])
+    messages.append({"role": "user", "content": user})
+
+    body = {
+        "model": "local",
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    r = requests.post(f"{LLM_URL}/chat/completions", json=body, timeout=120)
+    r.raise_for_status()
+    msg = r.json()["choices"][0]["message"]
+    reply = _clean_reply(msg.get("content") or "")
+    if not reply and msg.get("reasoning_content"):
+        reply = _clean_reply(msg["reasoning_content"])
+    return reply or "I drew a blank on that one. Try rephrasing."
+
+
+def _remember_turn(user_text: str, assistant_text: str):
+    CHAT_HISTORY.append({"role": "user", "content": user_text})
+    CHAT_HISTORY.append({"role": "assistant", "content": assistant_text})
+    if len(CHAT_HISTORY) > 10:
+        del CHAT_HISTORY[:-10]
+
+
+def _send_whatsapp_desktop(phone: str, msg: str) -> tuple[bool, str]:
+    ps_script = os.path.join(os.path.dirname(__file__), "wa_send.ps1")
+    if not os.path.exists(ps_script):
+        return False, "MISSING_WA_SEND_PS1"
+
+    b64 = base64.b64encode(msg.encode("utf-8")).decode("ascii")
+    res = subprocess.run(
+        [
+            "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", ps_script, "-Phone", phone, "-MessageB64", b64,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    lines = (res.stdout or "").strip().splitlines()
+    status = lines[-1].strip() if lines else "UNKNOWN"
+    return (res.returncode == 0 and status == "SENT"), status
+
+
+def _frida_disambiguate(user_request: str, candidates: list[dict]) -> tuple[dict | None, float]:
+    if len(candidates) < 2:
+        return (candidates[0], 1.0) if candidates else (None, 0.0)
+
+    criteria = {str(i): c.get("profile_text") or c["name"] for i, c in enumerate(candidates)}
+    req = {
+        "state": user_request,
+        "questions": {
+            "person": {
+                "type": "choice",
+                "instructions": "Which contact is the user referring to in this request?",
+                "criteria": criteria,
+            }
+        },
+    }
+    res = get_pipeline()(req)["person"]
+    idx = int(res["choice"])
+    probs = res.get("probs") or res.get("probabilities") or {}
+    conf = float(probs.get(str(idx), 0.5)) if isinstance(probs, dict) else 0.5
+    return candidates[idx], conf
+
+
+def _select_contact(query_name: str, full_text: str, require_phone: bool = True) -> dict | None:
+    matches = resolve_contact(query_name, context=full_text, require_phone=require_phone, limit=5)
+    if not matches:
+        return None
+
+    if matches[0]["match_type"] == "alias":
+        return matches[0]
+    if len(matches) == 1 and matches[0]["score"] >= 0.72:
+        return matches[0]
+    if len(matches) >= 2 and (matches[0]["score"] - matches[1]["score"]) >= 0.18 and matches[0]["score"] >= 0.78:
+        return matches[0]
+
+    top_k = matches[:4]
+    frida_pick, frida_conf = _frida_disambiguate(full_text, top_k)
+    if frida_pick and frida_conf >= 0.80:
+        print(f"[Memory+FRIDA] Matched '{query_name}' -> {frida_pick['name']} (conf={frida_conf:.2f})")
+        return frida_pick
+
+    print(f"\nWho did you mean by '{query_name}'?")
+    for i, c in enumerate(top_k, 1):
+        info = c["phone"] if require_phone else (c["email"] or c["phone"])
+        print(f"  {i}. {c['name']} ({info})  [{c['profile_text']}]")
+    pick = input("Pick a number (or Enter to cancel): ").strip()
+    if pick.isdigit() and 1 <= int(pick) <= len(top_k):
+        chosen = top_k[int(pick) - 1]
+        if query_name.strip().lower() != chosen["name"].lower():
+            learn_alias(query_name, chosen["id"])
+            print(f"[Memory] Learned: '{query_name}' -> {chosen['name']}")
+        return chosen
+    return None
+
+
+def _is_calendar_request(text: str) -> bool:
+    low = text.lower()
+    if low.startswith(("send whatsapp", "whatsapp ", "send gmail", "check gmail", "read email", "check email")):
+        return False
+    patterns = (
+        r"\bcalendar\b",
+        r"\bschedule\b",
+        r"\breschedule\b",
+        r"\bagenda\b",
+        r"\bappointment(s)?\b",
+        r"\bmeeting(s)?\b",
+        r"\bevent(s)?\b",
+        r"\breminder(s)?\b",
+        r"\bremind me\b",
+        r"\bbook\b.*\b(slot|time|meeting|call)\b",
+        r"\bblock\b.*\b(time|hour|slot|calendar)\b",
+        r"\b(am i|are we)\s+(free|busy)\b",
+        r"\bwhat('?s| is)\s+(on\s+my\s+)?(plan|plans|day|week|today|tomorrow)\b",
+        r"\b(move|postpone|cancel|delete|shift)\b.*\b(event|meeting|appointment|call|class|lab)\b",
+        r"\b(daily|weekly|every\s+(day|morning|evening|night|monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekday))\b.*\b(\d{1,2}(:\d{2})?\s*(am|pm)|at\s+\d{1,2})\b",
+    )
+    return any(re.search(p, low) for p in patterns)
+
+
+def _resolve_target_event(events: list[dict], event_index: int | None, match_title: str, raw_text: str) -> dict | None:
+    if not events:
+        return None
+    if isinstance(event_index, int) and 1 <= event_index <= len(events):
+        return events[event_index - 1]
+
+    num_match = re.search(r"(?:event|meeting|appointment|#)\s*#?(\d{1,2})\b", raw_text.lower())
+    if num_match:
+        idx = int(num_match.group(1)) - 1
+        if 0 <= idx < len(events):
+            return events[idx]
+
+    needle = (match_title or "").strip().lower()
+    if needle:
+        for ev in events:
+            if needle in ev["summary"].lower():
+                return ev
+        tokens = [t for t in re.split(r"[^a-z0-9]+", needle) if len(t) >= 3]
+        for ev in events:
+            if any(tok in ev["summary"].lower() for tok in tokens):
+                return ev
+
+    print("\nWhich calendar event did you mean?")
+    for i, ev in enumerate(events[:6], 1):
+        print(f"  {i}. {ev['summary']} ({ev['when']})")
+    pick = input("Pick a number (or Enter to cancel): ").strip()
+    if pick.isdigit() and 1 <= int(pick) <= min(6, len(events)):
+        return events[int(pick) - 1]
+    return None
+
+
+def _format_calendar_table(items: list[dict]) -> str:
+    now_local = datetime.now().astimezone().date()
+    tmrw_local = now_local + timedelta(days=1)
+
+    w_num, w_day, w_time, w_event, w_det = 2, 18, 19, 30, 18
+    sep = f"+-{'-' * w_num}-+-{'-' * w_day}-+-{'-' * w_time}-+-{'-' * w_event}-+-{'-' * w_det}-+"
+    header = (
+        f"| {'#':<{w_num}} | {'Day & Date':<{w_day}} | {'Time':<{w_time}} | "
+        f"{'Event':<{w_event}} | {'Details':<{w_det}} |"
+    )
+
+    out = [sep, header, sep]
+    prev_day_key = None
+
+    for idx, ev in enumerate(items, 1):
+        start_raw = (ev.get("start_raw") or "").strip()
+        end_raw = (ev.get("end_raw") or "").strip()
+        all_day = bool(ev.get("all_day"))
+
+        day_key = start_raw[:10]
+        day_label = day_key
+        time_label = "All day"
+
+        try:
+            if all_day:
+                d_obj = datetime.fromisoformat(start_raw[:10]).date()
+                tag = " (Today)" if d_obj == now_local else (" (Tmrw)" if d_obj == tmrw_local else "")
+                day_label = f"{d_obj.strftime('%a %d %b')}{tag}"
+                time_label = "All day"
+            else:
+                s_dt = datetime.fromisoformat(start_raw.replace("Z", "+00:00")).astimezone()
+                d_obj = s_dt.date()
+                day_key = d_obj.isoformat()
+                tag = " (Today)" if d_obj == now_local else (" (Tmrw)" if d_obj == tmrw_local else "")
+                day_label = f"{s_dt.strftime('%a %d %b')}{tag}"
+                if end_raw:
+                    e_dt = datetime.fromisoformat(end_raw.replace("Z", "+00:00")).astimezone()
+                    time_label = f"{s_dt.strftime('%I:%M %p')} - {e_dt.strftime('%I:%M %p')}"
+                else:
+                    time_label = s_dt.strftime("%I:%M %p")
+        except Exception:
+            pass
+
+        if prev_day_key is not None and day_key != prev_day_key:
+            out.append(sep)
+
+        shown_day = day_label if day_key != prev_day_key else ""
+        prev_day_key = day_key
+
+        details_parts = []
+        if ev.get("location"):
+            details_parts.append(ev["location"].strip())
+        if "[Recurring]" in (ev.get("when") or "") or ev.get("recurring_id"):
+            details_parts.append("[Repeat]")
+        details_str = " ".join(details_parts) or "-"
+
+        ev_lines = textwrap.wrap(ev.get("summary") or "(Untitled)", width=w_event) or ["(Untitled)"]
+        det_lines = textwrap.wrap(details_str, width=w_det) or ["-"]
+        row_height = max(len(ev_lines), len(det_lines))
+
+        for r in range(row_height):
+            c_num = str(idx) if r == 0 else ""
+            c_day = shown_day if r == 0 else ""
+            c_time = time_label if r == 0 else ""
+            c_ev = ev_lines[r] if r < len(ev_lines) else ""
+            c_det = det_lines[r] if r < len(det_lines) else ""
+            out.append(
+                f"| {c_num:<{w_num}} | {c_day:<{w_day}} | {c_time:<{w_time}} | "
+                f"{c_ev:<{w_event}} | {c_det:<{w_det}} |"
+            )
+
+    out.append(sep)
+    return "\n".join(out)
+
+
+def handle_calendar(text: str) -> str:
+    global LAST_EVENTS
+    now = datetime.now().astimezone()
+    now_str = now.strftime("%Y-%m-%dT%H:%M:%S%z")
+    now_str = f"{now_str[:-2]}:{now_str[-2:]} ({now.strftime('%A, %B %d, %Y, %I:%M %p')})"
+
+    try:
+        upcoming = list_events(max_results=12)
+    except Exception as e:
+        return f"Google Calendar error: {e}"
+
+    if upcoming:
+        LAST_EVENTS = upcoming
+
+    catalog = "\n".join(
+        f"{i}. {ev['summary']} | start={ev['start_raw']} | end={ev['end_raw']} | {ev['when']}"
+        for i, ev in enumerate(LAST_EVENTS[:10], 1)
+    ) or "(No upcoming events)"
+
+    prompt = (
+        f"Current local datetime: {now_str}\n"
+        "Upcoming calendar events:\n"
+        f"{catalog}\n\n"
+        "Classify the user's calendar request and return ONLY valid JSON with these keys:\n"
+        '- "action": one of "list", "create", "update", "delete"\n'
+        '- "time_min": ISO 8601 datetime with offset for "list" range start (or empty string)\n'
+        '- "time_max": ISO 8601 datetime with offset for "list" range end (or empty string)\n'
+        '- "event_index": 1-based integer from the upcoming events list if referring to an existing event, else null\n'
+        '- "match_title": title keywords of an existing event for update/delete (or empty string)\n'
+        '- "summary": title of event to create or updated title (or empty string)\n'
+        '- "start_iso": ISO 8601 start datetime with local offset for create/update (or empty string)\n'
+        '- "end_iso": ISO 8601 end datetime with local offset if duration/end time is given (or empty string)\n'
+        '- "location": location if mentioned (or empty string)\n'
+        '- "description": notes/description if mentioned (or empty string)\n'
+        '- "invite_name": person name to invite if user said "with <person>" (or empty string)\n'
+        '- "recurrence": RFC 5545 RRULE string if the event repeats, else empty string. Examples: '
+        '"RRULE:FREQ=DAILY" for every day, '
+        '"RRULE:FREQ=WEEKLY;BYDAY=MO" for every Monday, '
+        '"RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR" for every Mon/Wed/Fri, '
+        '"RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR" for weekdays. '
+        'For recurring events, set start_iso to the NEXT upcoming occurrence of that day and time.\n'
+        '- "slots": optional list of objects [{"start_iso": "...", "end_iso": "...", "recurrence": "..."}] ONLY when the same class/event repeats at DIFFERENT times on different days of the week (leave empty list [] otherwise).\n\n'
+        f"User request: {text}"
+    )
+
+    raw = ask_llm("You convert natural language calendar commands into strict JSON only.", prompt, 0.1, max_tokens=400)
+    try:
+        start, end = raw.find("{"), raw.rfind("}") + 1
+        data = json.loads(raw[start:end])
+    except Exception:
+        return f"Could not parse that calendar request:\n{raw}"
+
+    action = (data.get("action") or "list").strip().lower()
+
+    if action == "list":
+        t_min = (data.get("time_min") or "").strip() or None
+        t_max = (data.get("time_max") or "").strip() or None
+        try:
+            items = list_events(time_min=t_min, time_max=t_max, max_results=12)
+        except Exception as e:
+            return f"Calendar fetch failed: {e}"
+
+        if not items:
+            return "You have no events scheduled in that time window."
+
+        LAST_EVENTS = items
+        table = _format_calendar_table(items)
+        return (
+            f"\n{table}\n"
+            "(Say 'reschedule event <number> to ...' or 'cancel event <number>' to update.)"
+        )
+
+    if action == "create":
+        summary = (data.get("summary") or "").strip() or "Meeting"
+        location = (data.get("location") or "").strip()
+        description = (data.get("description") or "").strip()
+        invite_name = (data.get("invite_name") or "").strip()
+
+        raw_slots = data.get("slots") or []
+        if not raw_slots:
+            raw_slots = [{
+                "start_iso": data.get("start_iso") or "",
+                "end_iso": data.get("end_iso") or "",
+                "recurrence": data.get("recurrence") or "",
+            }]
+
+        slots = []
+        for s in raw_slots:
+            s_start = (s.get("start_iso") or "").strip()
+            if not s_start:
+                continue
+            s_end = (s.get("end_iso") or "").strip() or None
+            s_rrule = (s.get("recurrence") or "").strip()
+            if s_rrule and not s_rrule.upper().startswith("RRULE:"):
+                s_rrule = f"RRULE:{s_rrule}"
+            slots.append({"start_iso": s_start, "end_iso": s_end, "recurrence": s_rrule})
+
+        if not slots:
+            return "Tell me what date and time you want to schedule that event."
+
+        attendees = []
+        if invite_name:
+            chosen = _select_contact(invite_name, text, require_phone=False)
+            if chosen and chosen.get("email"):
+                attendees.append(chosen["email"])
+
+        print("\n--- CALENDAR ADD ---")
+        print(f"Event:    {summary}")
+        for idx, s in enumerate(slots, 1):
+            prefix = f"Slot {idx}:   " if len(slots) > 1 else "Start:    "
+            print(f"{prefix}{s['start_iso']}" + (f" -> {s['end_iso']}" if s["end_iso"] else ""))
+            if s["recurrence"]:
+                print(f"Repeat:   {s['recurrence']}")
+        if location:
+            print(f"Location: {location}")
+        if attendees:
+            print(f"Invite:   {', '.join(attendees)}")
+        print("--------------------")
+
+        if CONFIRM_CALENDAR:
+            if input("Add to Google Calendar? (y/n): ").strip().lower() != "y":
+                return "Event cancelled."
+
+        try:
+            created_list = []
+            for s in slots:
+                ev = create_event(
+                    summary=summary,
+                    start_iso=s["start_iso"],
+                    end_iso=s["end_iso"],
+                    description=description,
+                    location=location,
+                    attendee_emails=attendees,
+                    recurrence=[s["recurrence"]] if s["recurrence"] else None,
+                )
+                created_list.append(ev)
+            LAST_EVENTS = list_events(max_results=12)
+            if len(created_list) == 1:
+                return f"Added to calendar: {created_list[0]['summary']} ({created_list[0]['when']})."
+            whens = "; ".join(c["when"] for c in created_list)
+            return f"Added {len(created_list)} recurring slots for {summary}: {whens}."
+        except Exception as e:
+            return f"Failed to add event: {e}"
+
+    if action == "update":
+        target = _resolve_target_event(
+            LAST_EVENTS,
+            data.get("event_index"),
+            data.get("match_title") or "",
+            text,
+        )
+        if not target:
+            return "Couldn't find which calendar event you want to update."
+
+        new_summary = (data.get("summary") or "").strip() or None
+        new_start = (data.get("start_iso") or "").strip() or None
+        new_end = (data.get("end_iso") or "").strip() or None
+        new_loc = (data.get("location") or "").strip() or None
+        new_desc = (data.get("description") or "").strip() or None
+
+        if not any([new_summary, new_start, new_end, new_loc, new_desc]):
+            return f"Found '{target['summary']}' ({target['when']}), but tell me what new time or title to set."
+
+        print("\n--- CALENDAR UPDATE ---")
+        print(f"Current: {target['summary']} ({target['when']})")
+        if new_summary:
+            print(f"New Title: {new_summary}")
+        if new_start:
+            print(f"New Start: {new_start}")
+        if new_end:
+            print(f"New End:   {new_end}")
+        if new_loc:
+            print(f"Location:  {new_loc}")
+        print("-----------------------")
+
+        if CONFIRM_CALENDAR:
+            if input("Update this event? (y/n): ").strip().lower() != "y":
+                return "Update cancelled."
+
+        try:
+            updated = update_event(
+                event_id=target["id"],
+                summary=new_summary,
+                start_iso=new_start,
+                end_iso=new_end,
+                description=new_desc,
+                location=new_loc,
+            )
+            LAST_EVENTS = list_events(max_results=12)
+            return f"Updated: {updated['summary']} ({updated['when']})."
+        except Exception as e:
+            return f"Failed to update event: {e}"
+
+    if action == "delete":
+        target = _resolve_target_event(
+            LAST_EVENTS,
+            data.get("event_index"),
+            data.get("match_title") or "",
+            text,
+        )
+        if not target:
+            return "Couldn't find which calendar event you want to cancel."
+
+        print("\n--- CALENDAR DELETE ---")
+        print(f"Event: {target['summary']} ({target['when']})")
+        print("-----------------------")
+
+        if CONFIRM_CALENDAR:
+            if input("Delete this event from Google Calendar? (y/n): ").strip().lower() != "y":
+                return "Deletion cancelled."
+
+        try:
+            delete_event(target["id"])
+            LAST_EVENTS = list_events(max_results=12)
+            return f"Removed '{target['summary']}' from your calendar."
+        except Exception as e:
+            return f"Failed to delete event: {e}"
+
+    return "Tell me whether you want to check, add, reschedule, or cancel a calendar event."
+
+
+def handle_remember(text: str) -> str:
+    phone_match = re.search(r"\+?\d[\d\s\-]{8,15}\d", text)
+    raw_phone = normalize_phone(phone_match.group(0)) if phone_match else ""
+
+    prompt = (
+        "Extract the person, relationship/alias, and optional note from this memory statement.\n"
+        'Return ONLY valid JSON with keys: "contact" (person name or empty), '
+        '"relation" (e.g. mother, lab partner, professor), '
+        '"alias" (alternative name if any, e.g. mummy), and "note" (extra context, or empty string).\n'
+        f"Statement: {text}"
+    )
+    raw = ask_llm("You extract personal contact facts into strict JSON.", prompt, 0.1)
+    try:
+        start, end = raw.find("{"), raw.rfind("}") + 1
+        data = json.loads(raw[start:end])
+    except Exception:
+        return f"Could not parse that memory:\n{raw}"
+
+    contact = (data.get("contact") or "").strip()
+    relation = (data.get("relation") or "").strip()
+    alias = (data.get("alias") or "").strip()
+    note = (data.get("note") or "").strip()
+
+    if raw_phone:
+        chosen = find_or_create_by_phone(raw_phone, fallback_name=alias or relation or raw_phone)
+    elif contact:
+        chosen = _select_contact(contact, text, require_phone=False)
+    else:
+        return "Tell me which contact name or phone number to attach that memory to."
+
+    if not chosen:
+        return f"Couldn't find '{contact}' in your contacts."
+
+    if relation:
+        add_relation(chosen["id"], relation)
+    if alias:
+        learn_alias(alias, chosen["id"])
+    if note:
+        add_note(chosen["id"], note)
+
+    saved = ", ".join(
+        x for x in (
+            f"relation={relation}" if relation else "",
+            f"alias={alias}" if alias else "",
+            f"note={note}" if note else "",
+        ) if x
+    )
+    return f"Got it. Updated {chosen['name']} ({chosen['phone'] or 'no phone'}) [{saved or 'saved'}]."
+
+
+def handle_inbox(text: str) -> str:
+    global LAST_EMAILS
+    low = text.lower()
+
+    if re.search(r"\breply\b", low) and not any(
+        p in low for p in ("which", "need to reply", "have to reply", "should i reply", "to reply to")
+    ):
+        return handle_email_reply(text)
+
+    try:
+        emails = fetch_emails(limit=10, query="in:inbox")
+    except Exception as e:
+        return f"Gmail error: {e}"
+
+    if not emails:
+        return "Your inbox is empty."
+
+    LAST_EMAILS = emails
+
+    if any(w in low for w in ("latest", "newest", "last email", "recent email")) and "reply" not in low:
+        m = emails[0]
+        summary = ask_llm(
+            "Summarize this email concisely in 2-3 lines and state if a reply is needed.",
+            f"From: {m['from_raw']}\nDate: {m['date']}\nSubject: {m['subject']}\n\n{m['body'][:1500]}",
+            0.2,
+        )
+        return (
+            f"Latest email (#1):\n"
+            f"  From: {m['sender_name']} <{m['sender_email']}>\n"
+            f"  Subject: {m['subject']}\n"
+            f"  Date: {m['date']}\n\n"
+            f"{summary}\n\n"
+            f"(Say 'reply to email 1 saying ...' to respond.)"
+        )
+
+    if any(w in low for w in ("need", "have to reply", "should i reply", "important", "action", "triage", "reply to")):
+        compact = []
+        for i, m in enumerate(emails, 1):
+            status = "UNREAD" if m["is_unread"] else "READ"
+            compact.append(
+                f"{i}. [{status}] From: {m['sender_name']} <{m['sender_email']}> | "
+                f"Subject: {m['subject']} | Snippet: {m['snippet'][:160]}"
+            )
+        prompt = (
+            "Review these inbox emails and identify ONLY the ones written by a real person or organization "
+            "that actually expect a reply or action from the user. Ignore newsletters, promotions, OTPs, "
+            "and automated no-reply notifications.\n"
+            "For each email that needs a reply, list its number (#1, #2, etc.), sender, subject, and a 1-line reason.\n"
+            "If none need a reply, say so clearly.\n\n" + "\n".join(compact)
+        )
+        triage = ask_llm("You are an executive email triage assistant. Be crisp and accurate.", prompt, 0.2)
+        return f"{triage}\n\n(Say 'reply to email <number> saying ...' to reply directly.)"
+
+    lines = ["Latest inbox emails:"]
+    for i, m in enumerate(emails[:5], 1):
+        tag = "[UNREAD] " if m["is_unread"] else ""
+        lines.append(f"  {i}. {tag}{m['sender_name']} - {m['subject']}")
+    lines.append("\nSay 'which emails do I have to reply to' or 'reply to email <number> saying ...'.")
+    return "\n".join(lines)
+
+
+def _pick_target_email(text: str) -> dict | None:
+    global LAST_EMAILS
+    if not LAST_EMAILS:
+        LAST_EMAILS = fetch_emails(limit=10, query="in:inbox")
+    if not LAST_EMAILS:
+        return None
+
+    low = text.lower()
+
+    num_match = re.search(r"(?:email|mail|message|#|number|to)\s*#?(\d{1,2})\b", low)
+    if num_match:
+        idx = int(num_match.group(1)) - 1
+        if 0 <= idx < len(LAST_EMAILS):
+            return LAST_EMAILS[idx]
+
+    if any(w in low for w in ("latest", "last", "newest", "first")):
+        return LAST_EMAILS[0]
+
+    for m in LAST_EMAILS:
+        sender_tokens = [t for t in re.split(r"[^a-z0-9]+", m["sender_name"].lower()) if len(t) >= 3]
+        if any(tok in low for tok in sender_tokens) or (m["sender_email"] and m["sender_email"].lower() in low):
+            return m
+
+    print("\nWhich email do you want to reply to?")
+    for i, m in enumerate(LAST_EMAILS[:5], 1):
+        print(f"  {i}. {m['sender_name']} <{m['sender_email']}> - {m['subject']}")
+    pick = input("Pick a number (or Enter to cancel): ").strip()
+    if pick.isdigit() and 1 <= int(pick) <= min(5, len(LAST_EMAILS)):
+        return LAST_EMAILS[int(pick) - 1]
+    return None
+
+
+def handle_email_reply(text: str) -> str:
+    try:
+        target = _pick_target_email(text)
+    except Exception as e:
+        return f"Gmail error: {e}"
+
+    if not target:
+        return "No matching email found to reply to."
+
+    prompt = (
+        "Write a clear, natural plain-text email reply to the original message based on the user's instruction.\n"
+        "Return ONLY the plain-text reply body (no Subject line, no Markdown, no placeholder signatures).\n\n"
+        f"Original From: {target['from_raw']}\n"
+        f"Original Subject: {target['subject']}\n"
+        f"Original Body:\n{target['body'][:1400]}\n\n"
+        f"User instruction: {text}"
+    )
+    reply_body = ask_llm("You write concise, polite plain-text email replies.", prompt, 0.3)
+
+    subj = target["subject"] if target["subject"].lower().startswith("re:") else f"Re: {target['subject']}"
+    print(f"\n--- GMAIL REPLY ---\nTo: {target['reply_email']}\nSubject: {subj}\n\n{reply_body}\n-------------------")
+    if CONFIRM_EMAIL:
+        if input("Send this reply now? (y/n): ").strip().lower() != "y":
+            return "Reply cancelled."
+
+    try:
+        reply_to_email(target, reply_body)
+        return f"Reply sent to {target['sender_name']} ({target['reply_email']})."
+    except Exception as e:
+        return f"Failed to send reply: {e}"
+
+
+def handle_email_send(text: str) -> str:
+    prompt = (
+        "Draft an email for this request. Return ONLY valid JSON with keys "
+        '"to_name" (recipient name/relation if mentioned, else empty), "to" (email address if given, else empty), '
+        '"subject", and "body" (plain text only, no Markdown, no placeholder signature).\n'
+        f"Request: {text}"
+    )
+    raw = ask_llm("You draft clear, polite emails and output strict JSON only.", prompt, 0.2)
+    try:
+        start, end = raw.find("{"), raw.rfind("}") + 1
+        data = json.loads(raw[start:end])
+    except Exception:
+        return f"Draft:\n{raw}"
+
+    to = (data.get("to") or "").strip()
+    to_name = (data.get("to_name") or "").strip()
+    chosen = None
+    if not to and to_name:
+        chosen = _select_contact(to_name, text, require_phone=False)
+        if chosen and chosen.get("email"):
+            to = chosen["email"]
+
+    if not to:
+        to = input("No email address found for that contact. Enter recipient email (or Enter to cancel): ").strip()
+        if not to:
+            return "Email cancelled."
+
+    subj = (data.get("subject") or "").strip()
+    body = (data.get("body") or "").strip()
+    print(f"\n--- GMAIL SEND ---\nTo: {to}\nSubject: {subj}\n\n{body}\n------------------")
+    if CONFIRM_EMAIL:
+        if input("Send this email now via Gmail? (y/n): ").strip().lower() != "y":
+            return "Email cancelled."
+
+    try:
+        send_email(to, subj, body)
+        if chosen:
+            record_usage(chosen["id"])
+        return f"Email sent to {to}."
+    except Exception as e:
+        return f"Failed to send email: {e}"
+
+
+def handle_email(text: str) -> str:
+    low = text.lower()
+    if any(p in low for p in ("latest email", "check email", "check gmail", "read email", "read my mail", "inbox", "which email", "need to reply", "have to reply")):
+        return handle_inbox(text)
+    if re.search(r"\breply\b", low):
+        return handle_email_reply(text)
+    return handle_email_send(text)
+
+
+def handle_whatsapp(text: str) -> str:
+    low = text.lower()
+    phone_match = re.search(r"\+?\d[\d\s\-]{8,15}\d", text)
+    raw_phone = normalize_phone(phone_match.group(0)) if phone_match else ""
+    has_send_word = any(w in low for w in ("send", "sent", "message", "text", "tell", "say", "msg", "write", "draft"))
+
+    if "open" in low and not has_send_word and not raw_phone:
+        os.startfile("whatsapp:")
+        return "Opened WhatsApp."
+
+    recent_ctx = "\n".join(f"{m['role']}: {m['content']}" for m in CHAT_HISTORY[-4:])
+    prompt = (
+        "Extract the WhatsApp recipient and message. Return ONLY valid JSON with keys "
+        '"contact" (person name or relation like mummy/dad, or empty string if none), '
+        '"phone" (digits only if a number is given, else empty string), '
+        'and "message" (the exact text to send; if user says "send it" or "send that", use the drafted message from recent context, else empty string).\n'
+        f"Recent context:\n{recent_ctx}\n"
+        f"Last saved draft: {LAST_WA_DRAFT.get('message', '')}\n"
+        f"Request: {text}"
+    )
+    raw = ask_llm("You extract WhatsApp recipient and message text as strict JSON.", prompt, 0.1)
+    try:
+        start, end = raw.find("{"), raw.rfind("}") + 1
+        data = json.loads(raw[start:end])
+    except Exception:
+        return f"Could not parse WhatsApp draft:\n{raw}"
+
+    name = (data.get("contact") or "").strip()
+    llm_phone = normalize_phone(data.get("phone") or "")
+    msg = (data.get("message") or "").strip()
+
+    if not msg and LAST_WA_DRAFT.get("message"):
+        msg = LAST_WA_DRAFT["message"]
+    if not name and not raw_phone and not llm_phone and any(w in low for w in ("again", "retry", "send it", "sent it")):
+        name = LAST_WA_DRAFT.get("contact", "")
+        raw_phone = LAST_WA_DRAFT.get("phone", "")
+
+    phone = raw_phone or llm_phone
+    label = phone
+    chosen = None
+
+    if not phone and name:
+        chosen = _select_contact(name, text, require_phone=True)
+        if not chosen:
+            return f"No contact matched '{name}'."
+        phone = chosen["phone"]
+        label = chosen["name"]
+
+    if msg:
+        LAST_WA_DRAFT["message"] = msg
+    if name:
+        LAST_WA_DRAFT["contact"] = name
+    if phone:
+        LAST_WA_DRAFT["phone"] = phone
+        LAST_WA_DRAFT["label"] = label
+
+    if not phone and msg:
+        return f"Drafted: \"{msg}\" - tell me who to send it to."
+
+    if not phone:
+        return "Tell me who to send the WhatsApp message to."
+
+    if not msg:
+        os.startfile(f"whatsapp://send?phone={phone}")
+        return f"Opened chat with {label} (no message text was provided)."
+
+    print(f"\n--- WHATSAPP ---\nTo: {label} ({phone})\nMessage: {msg}\n----------------")
+    if CONFIRM_WHATSAPP:
+        if input("Send now? (y/n): ").strip().lower() != "y":
+            return "Message cancelled."
+
+    sent, status = _send_whatsapp_desktop(phone, msg)
+    if sent:
+        if chosen:
+            record_usage(chosen["id"])
+        return f"Sent to {label}."
+    if status == "DRAFT_NOT_LOADED":
+        return f"Opened WhatsApp for {label} ({phone}), but the draft never finished loading - check if that number is on WhatsApp."
+    return f"Opened chat with {label} with the draft ready, but WhatsApp did not send it ({status}) - press Enter in WhatsApp."
+
+
+def handle_search(text: str) -> str:
+    query = ask_llm("Convert the user request into a short web search query. Return ONLY the query.", text, 0.1)
+    print(f"[Search] Query: {query}")
+    webbrowser.open(f"https://www.google.com/search?q={urllib.parse.quote(query)}")
+    try:
+        from ddgs import DDGS
+        results = list(DDGS().text(query, max_results=4))
+        snippets = "\n".join(f"- {r.get('title','')}: {r.get('body','')}" for r in results)
+        return ask_llm(PERSONA, f"Summarize these search results for '{query}' in 3 short bullets:\n{snippets}")
+    except Exception as e:
+        return f"Opened Google in your browser (summary skipped: {e})."
+
+
+def handle(text: str) -> str:
+    low = text.lower()
+    if low.startswith("remember"):
+        reply = handle_remember(text)
+        _remember_turn(text, reply)
+        return reply
+
+    if _is_calendar_request(text):
+        print("[Router] intent=calendar")
+        reply = handle_calendar(text)
+        _remember_turn(text, reply)
+        return reply
+
+    intent, conf = route(text)
+    print(f"[FRIDA] intent={intent} (conf={conf:.2f})")
+
+    if intent == "calendar":
+        reply = handle_calendar(text)
+    elif intent == "inbox":
+        reply = handle_inbox(text)
+    elif intent == "email":
+        reply = handle_email(text)
+    elif intent == "whatsapp":
+        reply = handle_whatsapp(text)
+    elif intent == "search":
+        reply = handle_search(text)
+    elif intent == "hologram":
+        reply = "Hologram bridge not wired yet - we can connect hologram.html + jarvis_bridge.py next."
+    else:
+        reply = ask_llm(PERSONA, text, use_history=True)
+
+    _remember_turn(text, reply)
+    return reply
+
+
+if __name__ == "__main__":
+    n = sync_contacts()
+    print(f"Jarvis online (FRIDA + MiniCPM-o 4.5 + Memory + Gmail + Calendar | {n} contacts). Type 'exit' to quit.\n")
+    while True:
+        try:
+            user_in = input("You: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not user_in or user_in.lower() in ("exit", "quit"):
+            break
+        try:
+            print(f"Jarvis: {handle(user_in)}\n")
+        except requests.exceptions.ConnectionError:
+            print(f"Jarvis: MiniCPM-o 4.5 isn't running on {LLM_URL}. Start 'llama serve' in another window first.\n")
