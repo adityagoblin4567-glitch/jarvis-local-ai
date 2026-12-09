@@ -20,6 +20,17 @@ from contacts_store import normalize_phone
 from decider import get_pipeline, route
 from jarvis_calendar import create_event, delete_event, list_events, update_event
 from jarvis_inbox import fetch_emails, reply_to_email, send_email
+from jarvis_pc import (
+    close_app,
+    copy_path_to_clipboard,
+    format_files_table,
+    fuzzy_search_files,
+    launch_app_or_folder,
+    open_file_or_folder,
+    rebuild_index,
+    reveal_in_explorer,
+    run_system_action,
+)
 from memory_store import (
     add_note,
     add_relation,
@@ -39,6 +50,7 @@ CONFIRM_CALENDAR = True
 
 LAST_EMAILS: list[dict] = []
 LAST_EVENTS: list[dict] = []
+LAST_FILES: list[dict] = []
 CHAT_HISTORY: list[dict] = []
 LAST_WA_DRAFT: dict = {"contact": "", "phone": "", "label": "", "message": ""}
 
@@ -47,7 +59,7 @@ PERSONA = (
     "Your current tools are: managing Google Calendar (viewing schedule, adding, rescheduling, and canceling events), "
     "reading Gmail, identifying emails that need a reply, replying to Gmail threads, "
     "sending Gmail emails directly, sending WhatsApp messages directly using personal contact memory, "
-    "remembering facts/relationships about contacts, searching the web with summaries, and general chat/help. "
+    "remembering facts/relationships about contacts, searching the web with summaries, fast fuzzy file search across local Windows drives, launching/closing apps and folders, and controlling PC volume/media/screen lock/system stats, plus general chat/help. "
     "Keep replies concise and helpful with dry humor. Never put jokes inside formal emails unless asked."
 )
 
@@ -834,6 +846,105 @@ def handle_search(text: str) -> str:
         return f"Opened Google in your browser (summary skipped: {e})."
 
 
+def _is_pc_request(text: str) -> bool:
+    low = text.strip().lower()
+    if low.startswith(("send whatsapp", "whatsapp ", "send gmail", "check gmail", "read email", "check email", "open gmail", "open inbox", "open email", "open mail")):
+        return False
+    if _is_calendar_request(text):
+        return False
+    if re.match(r"^(open|launch|start|close|quit|kill)\s+[a-z0-9_\-\.\s]{2,}$", low):
+        return True
+
+    patterns = (
+        r"\b(find|locate|search)\b.*\b(file|files|folder|folders|pdf|doc|docx|ppt|pptx|xlsx|csv|py|c|cpp|mp4|zip|notes|assignment|lab)\b",
+        r"\b(find|locate)\s+(my\s+)?[a-z0-9_\-\.]{2,}",
+        r"\b(reindex|refresh)\b.*\b(file|files|index)\b",
+        r"\b(open|reveal|copy path|run)\s+(file|folder|path|item|#)?\s*#?\d{1,2}\b",
+        r"\b(open|launch|start|close|quit|kill)\s+(notepad|calculator|calc|paint|cmd|command prompt|powershell|terminal|windows terminal|explorer|file explorer|task manager|control panel|settings|camera|snipping tool|vscode|vs code|visual studio code|chrome|google chrome|edge|microsoft edge|spotify|word|excel|powerpoint|downloads|documents|desktop|pictures|videos|music|jarvis|c drive|d drive|e drive)\b",
+        r"\b(open|launch)\s+(app|application|folder|program)\b",
+        r"\b(mute|unmute|volume|sound)\b",
+        r"\b(play|pause|next track|previous track|prev track|skip song|stop media|stop music)\b",
+        r"\b(lock|sleep)\s+(my\s+)?(pc|computer|laptop|screen|windows)\b",
+        r"\block screen\b",
+        r"\b(turn off|shut off)\s+(the\s+)?(screen|display|monitor)\b",
+        r"\b(take\s+a\s+)?screenshot\b",
+        r"\b(system status|pc stats|ram usage|battery|disk space|storage space)\b",
+    )
+    return any(re.search(p, low) for p in patterns)
+
+
+def handle_pc(text: str) -> str:
+    global LAST_FILES
+    low = text.strip().lower()
+
+    # Fast deterministic follow-ups on the last file search table (#1, #2, ...)
+    m_follow = re.search(r"\b(open folder|reveal|open file|open|copy path|copy)\s+(?:file|folder|path|item|#)?\s*#?(\d{1,2})\b", low)
+    if m_follow and LAST_FILES:
+        verb = m_follow.group(1)
+        idx = int(m_follow.group(2)) - 1
+        if 0 <= idx < len(LAST_FILES):
+            chosen = LAST_FILES[idx]
+            if "folder" in verb or "reveal" in verb:
+                return reveal_in_explorer(chosen["path"])
+            if "copy" in verb:
+                return copy_path_to_clipboard(chosen["path"])
+            return open_file_or_folder(chosen["path"])
+
+    if any(k in low for k in ("reindex", "refresh index", "refresh file index", "rebuild index")):
+        count, elapsed = rebuild_index(force=True)
+        return f"Reindexed {count:,} files across your drives in {elapsed:.2f}s."
+
+    prompt = (
+        "Classify this Windows PC / local file request and return ONLY valid JSON with keys:\n"
+        '- "action": one of "find_file", "find_and_open", "launch", "close", "system"\n'
+        '- "query": filename keywords or app/folder name (or empty string)\n'
+        '- "ext": file extension filter like ".pdf", ".py", ".docx" if mentioned, else empty string\n'
+        '- "sys_action": when action is "system", one of "volume_up", "volume_down", "volume_mute", '
+        '"volume_set", "media_play_pause", "media_next", "media_prev", "media_stop", '
+        '"lock_screen", "screen_off", "screenshot", "system_status" (else empty string)\n'
+        '- "value": integer 0-100 if user specified a volume percentage/amount, else null\n\n'
+        f"User request: {text}"
+    )
+    raw = ask_llm("You convert Windows PC and file commands into strict JSON only.", prompt, 0.1, max_tokens=220)
+    try:
+        start, end = raw.find("{"), raw.rfind("}") + 1
+        data = json.loads(raw[start:end])
+    except Exception:
+        return f"Could not parse that PC command:\n{raw}"
+
+    action = (data.get("action") or "find_file").strip().lower()
+    query = (data.get("query") or "").strip()
+    ext = (data.get("ext") or "").strip()
+
+    if action in ("find_file", "find_and_open"):
+        if not query and not ext:
+            return "Tell me the file name or extension you want to find."
+        matches = fuzzy_search_files(query, ext_filter=ext, limit=10)
+        if not matches:
+            return f"No files matched '{query or ext}'."
+        LAST_FILES = matches
+        if action == "find_and_open":
+            return open_file_or_folder(matches[0]["path"])
+        table = format_files_table(matches)
+        return (
+            f"\n{table}\n"
+            "(Say 'open file <number>', 'open folder <number>', or 'copy path <number>'.)"
+        )
+
+    if action == "launch":
+        return launch_app_or_folder(query)
+
+    if action == "close":
+        return close_app(query)
+
+    if action == "system":
+        sys_act = (data.get("sys_action") or "").strip().lower()
+        val = data.get("value")
+        return run_system_action(sys_act, int(val) if isinstance(val, (int, float)) else None)
+
+    return "Tell me which file to find, app to open, or system control to run."
+
+
 def handle(text: str) -> str:
     low = text.lower()
     if low.startswith("remember"):
@@ -844,6 +955,12 @@ def handle(text: str) -> str:
     if _is_calendar_request(text):
         print("[Router] intent=calendar")
         reply = handle_calendar(text)
+        _remember_turn(text, reply)
+        return reply
+
+    if _is_pc_request(text):
+        print("[Router] intent=pc")
+        reply = handle_pc(text)
         _remember_turn(text, reply)
         return reply
 
