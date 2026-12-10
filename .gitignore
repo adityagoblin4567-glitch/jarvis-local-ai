@@ -22,3 +22,7 @@ venv/
 frida-env/
 .DS_Store
 Thumbs.db
+logs/
+*.exe
+start_llama.ps1
+*.pyc

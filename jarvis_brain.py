@@ -20,6 +20,20 @@ from contacts_store import normalize_phone
 from decider import get_pipeline, route
 from jarvis_calendar import create_event, delete_event, list_events, update_event
 from jarvis_inbox import fetch_emails, reply_to_email, send_email
+from jarvis_memory import (
+    add_memory,
+    delete_memory,
+    format_memories_table,
+    list_memories,
+    search_memories,
+)
+from jarvis_graph import (
+    delete_memory_links,
+    format_graph_links,
+    list_graph_links,
+    query_graph,
+    upsert_triples,
+)
 from jarvis_pc import (
     close_app,
     copy_path_to_clipboard,
@@ -51,6 +65,7 @@ CONFIRM_CALENDAR = True
 LAST_EMAILS: list[dict] = []
 LAST_EVENTS: list[dict] = []
 LAST_FILES: list[dict] = []
+LAST_MEMORIES: list[dict] = []
 CHAT_HISTORY: list[dict] = []
 LAST_WA_DRAFT: dict = {"contact": "", "phone": "", "label": "", "message": ""}
 
@@ -945,10 +960,171 @@ def handle_pc(text: str) -> str:
     return "Tell me which file to find, app to open, or system control to run."
 
 
+def _is_semantic_memory_request(text: str) -> bool:
+    low = text.strip().lower()
+    if low.startswith(("send whatsapp", "whatsapp ", "send gmail", "check gmail", "read email", "check email")):
+        return False
+
+    # Keep contact-specific saves (phone numbers, emails, relationship aliases) routed to contact memory
+    if re.search(r"\b\d{10,13}\b", low) or "@" in low:
+        return False
+    if re.match(r"^remember\s+[a-z]+\s+is\s+(my\s+)?(mom|mummy|mother|dad|papa|father|brother|sister|friend|boss|professor|sir|maam|uncle|aunt|cousin)\b", low):
+        return False
+
+    patterns = (
+        r"^(remember\s+(that|my|our|the)|note that|save note|save memory|memorize|keep in mind|don't forget|dont forget)\b",
+        r"^(recall|what do you remember|do you remember|search memories|search my notes|my notes on|from memory)\b",
+        r"^(list|show|view)\s+(all\s+)?(my\s+)?(memories|notes|saved facts|graph|knowledge graph)\b",
+        r"^(show|view)\s+graph\b",
+        r"^(forget|delete|remove)\s+(memory|note|fact)\b",
+        r"^(forget|delete|remove)\s+#?\d{1,2}\b",
+    )
+    return any(re.search(p, low) for p in patterns)
+
+
+def handle_memory(text: str) -> str:
+    global LAST_MEMORIES
+    low = text.strip().lower()
+
+    # Fast deterministic deletion from the last displayed memory table (syncs SQLite + Neo4j)
+    m_del = re.search(r"\b(?:forget|delete|remove)\s+(?:memory|note|fact|#)?\s*#?(\d{1,2})\b", low)
+    if m_del and LAST_MEMORIES:
+        idx = int(m_del.group(1)) - 1
+        if 0 <= idx < len(LAST_MEMORIES):
+            removed = delete_memory(LAST_MEMORIES[idx]["id"])
+            if removed:
+                delete_memory_links(removed["id"])
+                LAST_MEMORIES.pop(idx)
+                return f"Forgot memory (and cleared its graph links): {removed['content']}"
+
+    # Direct Neo4j graph inspection: "show graph" or "show graph for microprocessor"
+    m_graph = re.match(r"^(?:show|view|list)\s+(?:my\s+)?(?:knowledge\s+)?graph(?:\s+(?:for|about|of|on)\s+(.+))?$", low)
+    if m_graph:
+        topic = (m_graph.group(1) or "").strip()
+        links = list_graph_links(topic=topic, limit=25)
+        if not links:
+            return "No graph links found (or Neo4j is currently stopped)."
+        return "\n" + format_graph_links(links)
+
+    # Fast deterministic list
+    if re.match(r"^(list|show|view)\s+(all\s+)?(my\s+)?(memories|notes|saved facts)\b", low):
+        rows = list_memories(limit=25)
+        if not rows:
+            return "No long-term memories saved yet. Say 'remember that ...' to save one."
+        LAST_MEMORIES = rows
+        return (
+            f"\n{format_memories_table(rows, show_score=False)}\n"
+            "(Say 'forget memory <number>' to remove an entry, or 'show graph' to view Neo4j links.)"
+        )
+
+    today_str = datetime.now().strftime("%A, %d %B %Y")
+    prompt = (
+        f"Today is {today_str}. Classify this long-term memory command and return ONLY valid JSON with keys:\n"
+        '- "action": one of "save", "recall", "list", "delete"\n'
+        '- "content": when action is "save", a clean standalone factual statement (resolve relative dates using today\'s date), else empty string\n'
+        '- "category": one of "academic", "deadline", "project", "preference", "fact", "note"\n'
+        '- "tags": short comma-separated keywords\n'
+        '- "query": when action is "recall" or "delete", the core search topic (else empty string)\n'
+        '- "triples": when action is "save", a list of 1 to 4 relationship objects connecting key entities: '
+        '[{"subject": "Prof. Verma", "subject_type": "person", "relation": "TEACHES", "object": "Microprocessor Lab", "object_type": "course"}]. '
+        'Allowed types: person, course, project, event, tool, place, date, item, concept. Use UPPER_SNAKE_CASE relations.\n\n'
+        f"User request: {text}"
+    )
+    raw = ask_llm(
+        "You convert personal memory requests into strict JSON with entity-relationship triples.",
+        prompt,
+        0.1,
+        max_tokens=360,
+    )
+    try:
+        start, end = raw.find("{"), raw.rfind("}") + 1
+        data = json.loads(raw[start:end])
+    except Exception:
+        return f"Could not parse that memory command:\n{raw}"
+
+    action = (data.get("action") or "recall").strip().lower()
+    content = (data.get("content") or "").strip()
+    category = (data.get("category") or "note").strip().lower()
+    tags = (data.get("tags") or "").strip()
+    query = (data.get("query") or text).strip()
+    triples = data.get("triples") if isinstance(data.get("triples"), list) else []
+
+    if action == "save":
+        if not content:
+            return "Tell me what fact or note you want me to remember."
+        res = add_memory(content, category=category, tags=tags)
+        linked = upsert_triples(triples, memory_id=res.get("id"))
+        verb = "Updated existing memory" if res.get("status") == "updated" else "Saved to long-term memory"
+        graph_note = f" + {linked} Neo4j link(s)" if linked else ""
+        return f"{verb} [{res['category']}]{graph_note}: {res['content']}"
+
+    if action == "list":
+        rows = list_memories(limit=25)
+        if not rows:
+            return "No long-term memories saved yet."
+        LAST_MEMORIES = rows
+        return (
+            f"\n{format_memories_table(rows, show_score=False)}\n"
+            "(Say 'forget memory <number>' to remove an entry.)"
+        )
+
+    if action == "delete":
+        hits = search_memories(query, top_k=3, min_score=0.55)
+        if not hits:
+            return f"No saved memory closely matched '{query}'."
+        removed = delete_memory(hits[0]["id"])
+        if removed:
+            delete_memory_links(removed["id"])
+            return f"Forgot memory (and cleared its graph links): {removed['content']}"
+        return "Memory not found."
+
+    # action == "recall": Hybrid Vector (SQLite + BGE) + Graph (Neo4j 2-hop)
+    hits = search_memories(query, top_k=5, min_score=0.45)
+    graph_links = query_graph(query, extra_texts=[h["content"] for h in hits], limit=15)
+
+    if not hits and not graph_links:
+        return f"I don't have any saved memory or graph links matching '{query}'."
+
+    LAST_MEMORIES = hits
+    parts = []
+    if hits:
+        parts.append(
+            "Vector memories:\n"
+            + "\n".join(f"- [{h['category']}, {h['date_str']}] {h['content']}" for h in hits)
+        )
+    if graph_links:
+        parts.append(
+            "Knowledge graph relationships:\n"
+            + "\n".join(f"- {lk['subject']} --[{lk['relation']}]--> {lk['object']}" for lk in graph_links)
+        )
+
+    answer = ask_llm(
+        "Answer the user's question directly and concisely using ONLY the retrieved memories and knowledge graph links below.",
+        f"Question: {text}\n\n" + "\n\n".join(parts),
+        0.2,
+        max_tokens=220,
+    )
+
+    sections = [answer]
+    if hits:
+        sections.append(format_memories_table(hits, show_score=True))
+    if graph_links:
+        sections.append(format_graph_links(graph_links))
+    if hits:
+        sections.append("(Say 'forget memory <number>' to delete an entry and its graph links.)")
+    return "\n\n".join(sections)
+
+
 def handle(text: str) -> str:
     low = text.lower()
     if low.startswith("remember"):
         reply = handle_remember(text)
+        _remember_turn(text, reply)
+        return reply
+
+    if _is_semantic_memory_request(text):
+        print("[Router] intent=memory")
+        reply = handle_memory(text)
         _remember_turn(text, reply)
         return reply
 
