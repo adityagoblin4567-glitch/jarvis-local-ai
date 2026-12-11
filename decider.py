@@ -31,7 +31,7 @@ def get_pipeline():
 ROUTE_CRITERIA = {
     "email": "Write, draft, or send an email to someone",
     "whatsapp": "Send a WhatsApp message or text to a contact",
-    "search": "Search the web or look up information on the browser",
+    "search": "Search the web, check live news, weather, prices, current events, or look up online information",
     "inbox": "Check Gmail, unread emails, calendar events, or schedule",
     "hologram": "Create, show, rotate, explode, or hide a 3D hologram on screen",
     "chat": "General conversation, jokes, explanations, or coding help",

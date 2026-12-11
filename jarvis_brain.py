@@ -20,6 +20,7 @@ from contacts_store import normalize_phone
 from decider import get_pipeline, route
 from jarvis_calendar import create_event, delete_event, list_events, update_event
 from jarvis_briefing import build_briefing, is_briefing_request
+from jarvis_web import is_web_search_request, search_and_answer
 from jarvis_inbox import fetch_emails, reply_to_email, send_email
 from jarvis_memory import (
     add_memory,
@@ -850,16 +851,8 @@ def handle_whatsapp(text: str) -> str:
 
 
 def handle_search(text: str) -> str:
-    query = ask_llm("Convert the user request into a short web search query. Return ONLY the query.", text, 0.1)
-    print(f"[Search] Query: {query}")
-    webbrowser.open(f"https://www.google.com/search?q={urllib.parse.quote(query)}")
-    try:
-        from ddgs import DDGS
-        results = list(DDGS().text(query, max_results=4))
-        snippets = "\n".join(f"- {r.get('title','')}: {r.get('body','')}" for r in results)
-        return ask_llm(PERSONA, f"Summarize these search results for '{query}' in 3 short bullets:\n{snippets}")
-    except Exception as e:
-        return f"Opened Google in your browser (summary skipped: {e})."
+    return search_and_answer(text, ask_llm_fn=ask_llm)
+
 
 
 def _is_pc_request(text: str) -> bool:
@@ -1142,6 +1135,12 @@ def handle(text: str) -> str:
     if _is_calendar_request(text):
         print("[Router] intent=calendar")
         reply = handle_calendar(text)
+        _remember_turn(text, reply)
+        return reply
+
+    if is_web_search_request(text):
+        print("[Router] intent=web_search")
+        reply = handle_search(text)
         _remember_turn(text, reply)
         return reply
 
