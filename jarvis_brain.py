@@ -1,4 +1,4 @@
-﻿import base64
+import base64
 import json
 import os
 import re
@@ -19,6 +19,7 @@ hf_logging.set_verbosity_error()
 from contacts_store import normalize_phone
 from decider import get_pipeline, route
 from jarvis_calendar import create_event, delete_event, list_events, update_event
+from jarvis_briefing import build_briefing, is_briefing_request
 from jarvis_inbox import fetch_emails, reply_to_email, send_email
 from jarvis_memory import (
     add_memory,
@@ -1115,10 +1116,20 @@ def handle_memory(text: str) -> str:
     return "\n\n".join(sections)
 
 
+def handle_briefing(text: str) -> str:
+    return build_briefing(ask_llm_fn=ask_llm)
+
+
 def handle(text: str) -> str:
     low = text.lower()
     if low.startswith("remember"):
         reply = handle_remember(text)
+        _remember_turn(text, reply)
+        return reply
+
+    if is_briefing_request(text):
+        print("[Router] intent=briefing")
+        reply = handle_briefing(text)
         _remember_turn(text, reply)
         return reply
 

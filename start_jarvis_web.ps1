@@ -36,10 +36,65 @@ function Test-PortOpen([int]$port) {
     return $false
 }
 
+function Start-Neo4jIfNeeded {
+    if (Test-PortOpen 7687) {
+        return
+    }
+
+    $neo4jHome = $env:NEO4J_HOME
+    if (-not $neo4jHome) {
+        $dbmsRoot = Join-Path $env:USERPROFILE ".Neo4jDesktop2\Data\dbmss"
+        if (Test-Path $dbmsRoot) {
+            $foundDbms = Get-ChildItem -Path $dbmsRoot -Directory -Filter "dbms-*" -ErrorAction SilentlyContinue |
+                Where-Object { Test-Path (Join-Path $_.FullName "bin\neo4j.bat") } |
+                Sort-Object LastWriteTime -Descending |
+                Select-Object -First 1
+            if ($foundDbms) { $neo4jHome = $foundDbms.FullName }
+        }
+    }
+
+    $neo4jJavaHome = $env:NEO4J_JAVA_HOME
+    if (-not $neo4jJavaHome) {
+        $runtimeRoots = @(
+            (Join-Path $env:USERPROFILE ".Neo4jDesktop2\Cache\runtime"),
+            (Join-Path $env:LOCALAPPDATA "Programs\Neo4j Desktop 2\resources\offline\runtime")
+        )
+        foreach ($rtRoot in $runtimeRoots) {
+            if (Test-Path $rtRoot) {
+                $foundJava = Get-ChildItem -Path $rtRoot -Directory -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -match "zulu(25|21)" -and (Test-Path (Join-Path $_.FullName "bin\java.exe")) } |
+                    Sort-Object Name -Descending |
+                    Select-Object -First 1
+                if ($foundJava) {
+                    $neo4jJavaHome = $foundJava.FullName
+                    break
+                }
+            }
+        }
+    }
+
+    if ($neo4jHome -and $neo4jJavaHome -and (Test-Path (Join-Path $neo4jHome "bin\neo4j.bat"))) {
+        $env:NEO4J_HOME = $neo4jHome
+        $env:JAVA_HOME = $neo4jJavaHome
+        $env:NEO4J_ACCEPT_LICENSE_AGREEMENT = "yes"
+        $env:Path = "$(Join-Path $neo4jJavaHome 'bin');$env:Path"
+
+        Write-LaunchLog "Launching Neo4j silently on 7687..."
+        Start-Process "cmd.exe" -WindowStyle Hidden `
+            -WorkingDirectory $neo4jHome `
+            -ArgumentList @("/c", (Join-Path $neo4jHome "bin\neo4j.bat"), "console") `
+            -RedirectStandardOutput (Join-Path $logDir "neo4j.out.log") `
+            -RedirectStandardError (Join-Path $logDir "neo4j.err.log")
+    } else {
+        Write-LaunchLog "Neo4j DBMS or Java 21/25 runtime not found; continuing with SQLite memory only."
+    }
+}
+
 $wshell = New-Object -ComObject WScript.Shell
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
 if ((Test-PortOpen 3000) -and (Test-PortOpen 8095)) {
+    Start-Neo4jIfNeeded
     Write-LaunchLog "Already running; opening browser immediately."
     Start-Process "http://127.0.0.1:3000"
     exit 0
@@ -95,7 +150,10 @@ try {
             -RedirectStandardError (Join-Path $logDir "jarvis_api.err.log")
     }
 
-    # 3. Stagger llama (port 8080) by 3s to prevent SSD/CPU contention during Python imports
+    # 3. Start Neo4j GraphRAG database silently in parallel (port 7687, non-blocking)
+    Start-Neo4jIfNeeded
+
+    # 4. Stagger llama (port 8080) by 3s to prevent SSD/CPU contention during Python imports
     if (-not (Test-PortOpen 8080) -and (Test-Path $llamaScript)) {
         Start-Sleep -Seconds 3
         $hasCmd = (Get-Content $llamaScript | Where-Object { $_ -and $_ -notmatch "^\s*#" }).Count -gt 0
@@ -121,7 +179,8 @@ try {
 
     $elapsed = [math]::Round($sw.Elapsed.TotalSeconds, 1)
     if ($ready) {
-        Write-LaunchLog "Ready in ${elapsed}s; opening browser."
+        $p7687 = Test-PortOpen 7687
+        Write-LaunchLog "Ready in ${elapsed}s (Neo4j 7687=$p7687); opening browser."
         Start-Process "http://127.0.0.1:3000"
     } else {
         $p3000 = Test-PortOpen 3000
