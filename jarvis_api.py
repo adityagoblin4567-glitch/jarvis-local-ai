@@ -1,4 +1,4 @@
-﻿import json
+import json
 import os
 import sys
 import threading
@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import jarvis_brain
+import jarvis_pdf
 
 HOST = "127.0.0.1"
 PORT = 8095
@@ -26,6 +27,44 @@ def _extract_text(content) -> str:
                 parts.append(item.get("text", ""))
         return "\n".join(parts)
     return str(content or "")
+
+
+def _extract_images(content) -> list[str]:
+    urls: list[str] = []
+    if isinstance(content, list):
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "image_url":
+                img_obj = item.get("image_url")
+                if isinstance(img_obj, dict) and img_obj.get("url"):
+                    urls.append(str(img_obj["url"]))
+                elif isinstance(img_obj, str) and img_obj:
+                    urls.append(img_obj)
+    return urls
+
+
+def _extract_uploaded_doc_context(messages: list[dict]) -> str:
+    """Detect PDF/file RAG context injected by Open WebUI into system messages."""
+    doc_markers = (
+        "<context>",
+        "### context",
+        "<source",
+        "use the following context",
+        "provided context",
+        "context:",
+    )
+    chunks: list[str] = []
+    for m in messages:
+        if m.get("role") != "system":
+            continue
+        txt = _extract_text(m.get("content", "")).strip()
+        if not txt:
+            continue
+        low = txt.lower()
+        if len(txt) >= 350 and (any(mk in low for mk in doc_markers) or len(txt) >= 900):
+            chunks.append(txt)
+    return "\n\n".join(chunks)
 
 
 def _is_webui_background_task(messages: list[dict]) -> bool:
@@ -87,18 +126,35 @@ def _run_jarvis(messages: list[dict]) -> str:
         except Exception:
             return "{}"
 
-    # Extract the latest user turn and pass it through the full Jarvis Brain pipeline
+    # Extract the latest user turn (text + any Open WebUI uploaded images)
     user_text = ""
+    user_images: list[str] = []
     for m in reversed(messages):
         if m.get("role") == "user":
-            user_text = _extract_text(m.get("content", "")).strip()
+            content = m.get("content", "")
+            user_text = _extract_text(content).strip()
+            user_images = _extract_images(content)
             break
 
-    if not user_text:
+    if not user_text and not user_images:
         return "I didn't receive a message."
+    if not user_text and user_images:
+        user_text = "Describe what is in this image and read any important text or details."
+
+    uploaded_doc_ctx = _extract_uploaded_doc_context(messages)
+    if uploaded_doc_ctx and not user_images:
+        with BRAIN_LOCK:
+            try:
+                print(f"[Router] intent=webui_pdf_upload ({len(uploaded_doc_ctx)} chars)")
+                reply = jarvis_pdf.answer_uploaded_context(user_text, uploaded_doc_ctx)
+            except Exception as e:
+                reply = f"Error reading uploaded document context: {e}"
+        return _format_for_webui(reply)
 
     with BRAIN_LOCK:
         try:
+            reply = jarvis_brain.handle(user_text, images=user_images)
+        except TypeError:
             reply = jarvis_brain.handle(user_text)
         except Exception as e:
             reply = f"Jarvis encountered an error (make sure llama-server is running on port 8080): {e}"

@@ -1,4 +1,4 @@
-﻿Start-Process powershell -ArgumentList "-NoExit", "-Command", "llama serve -hf openbmb/MiniCPM-o-4_5-gguf:Q4_K_M --device Vulkan1 -ngl 18 -c 4096 --host 127.0.0.1 --port 8080"
+Start-Process powershell -ArgumentList "-NoExit", "-Command", "llama serve -hf openbmb/MiniCPM-o-4_5-gguf:Q4_K_M --device Vulkan1 -ngl 18 -c 4096 --host 127.0.0.1 --port 8080 --mmproj "C:\Users\HP\jarvis\models\MiniCPM-o-4_5-vision-F16.gguf" --no-mmproj-offload"
 Write-Host "Waiting for MiniCPM-o 4.5 on port 8080..."
 while ($true) {
     try {

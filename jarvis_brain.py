@@ -22,6 +22,8 @@ from decider import get_pipeline, route
 from jarvis_calendar import create_event, delete_event, list_events, update_event
 from jarvis_briefing import build_briefing, is_briefing_request
 from jarvis_web import is_web_search_request, search_and_answer
+from jarvis_vision import handle_vision_request, is_vision_screen_request
+from jarvis_pdf import handle_pdf_request, is_pdf_request
 from jarvis_wa_media import (
     handle_pending_wa_media,
     has_pending_wa_media,
@@ -1112,6 +1114,10 @@ def _is_pc_request(text: str) -> bool:
         return False
     if _is_whatsapp_request(text):
         return False
+    if is_vision_screen_request(text):
+        return False
+    if is_pdf_request(text):
+        return False
     if low.startswith(("send whatsapp", "whatsapp ", "send gmail", "check gmail", "read email", "check email", "open gmail", "open inbox", "open email", "open mail")):
         return False
     if _is_calendar_request(text):
@@ -1368,8 +1374,14 @@ def handle_briefing(text: str) -> str:
     return build_briefing(ask_llm_fn=ask_llm)
 
 
-def handle(text: str) -> str:
+def handle(text: str, images: list[str] | None = None) -> str:
     low = text.lower()
+    if images:
+        print(f"[Router] intent=vision_upload ({len(images)} image(s))")
+        reply = handle_vision_request(text, images=images)
+        _remember_turn(f"[Image] {text}", reply)
+        return reply
+
     if has_pending_wa_media():
         pending_reply = handle_pending_wa_media(
             text,
@@ -1401,6 +1413,18 @@ def handle(text: str) -> str:
     if _is_calendar_request(text):
         print("[Router] intent=calendar")
         reply = handle_calendar(text)
+        _remember_turn(text, reply)
+        return reply
+
+    if is_vision_screen_request(text):
+        print("[Router] intent=vision_screen")
+        reply = handle_vision_request(text)
+        _remember_turn(text, reply)
+        return reply
+
+    if is_pdf_request(text):
+        print("[Router] intent=pdf_rag")
+        reply = handle_pdf_request(text, last_files=LAST_FILES)
         _remember_turn(text, reply)
         return reply
 
