@@ -1,7 +1,14 @@
+﻿param(
+    [switch]$AutoBoot
+)
+
 $ErrorActionPreference = "Continue"
 $jarvisDir = $PSScriptRoot
 $logDir = Join-Path $jarvisDir "logs"
 $pythonExe = if ($env:JARVIS_PYTHON) { $env:JARVIS_PYTHON } else { Join-Path $env:USERPROFILE "jev\frida-env\Scripts\python.exe" }
+$pythonwExe = Join-Path (Split-Path $pythonExe -Parent) "pythonw.exe"
+if (-not (Test-Path $pythonwExe)) { $pythonwExe = $pythonExe }
+$trayScript = Join-Path $jarvisDir "jarvis_tray.py"
 $webuiDir = Join-Path $env:USERPROFILE ".open-webui"
 $llamaScript = Join-Path $jarvisDir "start_llama.ps1"
 $launcherLog = Join-Path $logDir "launcher.log"
@@ -34,6 +41,14 @@ function Test-PortOpen([int]$port) {
         $client.Close()
     } catch {}
     return $false
+}
+
+function Ensure-TrayRunning {
+    if (Test-Path $trayScript) {
+        Start-Process $pythonwExe -WindowStyle Hidden `
+            -WorkingDirectory $jarvisDir `
+            -ArgumentList @($trayScript)
+    }
 }
 
 function Start-Neo4jIfNeeded {
@@ -93,27 +108,47 @@ function Start-Neo4jIfNeeded {
 $wshell = New-Object -ComObject WScript.Shell
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
+Ensure-TrayRunning
+
 if ((Test-PortOpen 3000) -and (Test-PortOpen 8095)) {
     Start-Neo4jIfNeeded
-    Write-LaunchLog "Already running; opening browser immediately."
-    Start-Process "http://127.0.0.1:3000"
+    if (-not $AutoBoot) {
+        Write-LaunchLog "Already running; opening browser immediately."
+        Start-Process "http://127.0.0.1:3000"
+    }
     exit 0
 }
 
 $createdNew = $false
 $mutex = New-Object System.Threading.Mutex($true, "JarvisWebStartupMutex", [ref]$createdNew)
 if (-not $createdNew) {
-    Write-LaunchLog "Startup already in progress; ignoring duplicate click."
-    $wshell.Popup("Jarvis is already starting in the background. Browser will open automatically.", 3, "Jarvis", 64) | Out-Null
+    Write-LaunchLog "Startup already in progress; ignoring duplicate trigger."
+    if (-not $AutoBoot) {
+        $wshell.Popup("Jarvis is already starting in the background. Browser will open automatically.", 3, "Jarvis", 64) | Out-Null
+    }
     exit 0
 }
 
 try {
-    Write-LaunchLog "Fast cold start initiated."
-    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @(
-        "-NoProfile", "-Command",
-        "(New-Object -ComObject WScript.Shell).Popup('Starting Jarvis in the background...', 2, 'Jarvis', 64) | Out-Null"
-    )
+    $modeLabel = if ($AutoBoot) { "AutoBoot login start" } else { "Manual start" }
+    Write-LaunchLog "$modeLabel initiated."
+
+    if ($AutoBoot) {
+        # Battery-aware boot pacing: let Windows desktop & GPU/Wi-Fi settle before loading LLM
+        $onAC = $true
+        try {
+            Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
+            $onAC = ([System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -eq 'Online')
+        } catch {}
+        $bootDelay = if ($onAC) { 6 } else { 15 }
+        Write-LaunchLog "AutoBoot pacing: waiting ${bootDelay}s (onAC=$onAC)..."
+        Start-Sleep -Seconds $bootDelay
+    } else {
+        Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @(
+            "-NoProfile", "-Command",
+            "(New-Object -ComObject WScript.Shell).Popup('Starting Jarvis in the background...', 2, 'Jarvis', 64) | Out-Null"
+        )
+    }
 
     # 1. Start Open WebUI (port 3000) from local open-webui.exe
     if (-not (Test-PortOpen 3000)) {
@@ -169,7 +204,7 @@ try {
 
     # Wait up to 180 seconds for Open WebUI (3000) and Jarvis API (8095)
     $ready = $false
-    for ($i = 0; $i -lt 180; $i++) {
+    for ($i = 0; $i -lt 90; $i++) {
         if ((Test-PortOpen 3000) -and (Test-PortOpen 8095)) {
             $ready = $true
             break
@@ -180,13 +215,15 @@ try {
     $elapsed = [math]::Round($sw.Elapsed.TotalSeconds, 1)
     if ($ready) {
         $p7687 = Test-PortOpen 7687
-        Write-LaunchLog "Ready in ${elapsed}s (Neo4j 7687=$p7687); opening browser."
+        Write-LaunchLog "Ready in ${elapsed}s ($modeLabel, Neo4j 7687=$p7687)."
         Start-Process "http://127.0.0.1:3000"
     } else {
         $p3000 = Test-PortOpen 3000
         $p8095 = Test-PortOpen 8095
-        Write-LaunchLog "TIMEOUT after ${elapsed}s: 3000=$p3000, 8095=$p8095"
-        $wshell.Popup("Jarvis timed out after ${elapsed}s:`n- Open WebUI (3000): $p3000`n- Jarvis API (8095): $p8095`n`nCheck logs in $logDir", 10, "Jarvis Startup Issue", 48) | Out-Null
+        Write-LaunchLog "TIMEOUT after ${elapsed}s ($modeLabel): 3000=$p3000, 8095=$p8095"
+        if (-not $AutoBoot) {
+            $wshell.Popup("Jarvis timed out after ${elapsed}s:`n- Open WebUI (3000): $p3000`n- Jarvis API (8095): $p8095`n`nCheck logs in $logDir", 10, "Jarvis Startup Issue", 48) | Out-Null
+        }
     }
 } finally {
     $mutex.ReleaseMutex()
