@@ -1,3 +1,4 @@
+import sys
 import base64
 import json
 import os
@@ -21,6 +22,12 @@ from decider import get_pipeline, route
 from jarvis_calendar import create_event, delete_event, list_events, update_event
 from jarvis_briefing import build_briefing, is_briefing_request
 from jarvis_web import is_web_search_request, search_and_answer
+from jarvis_wa_media import (
+    handle_pending_wa_media,
+    has_pending_wa_media,
+    looks_like_wa_media_request,
+    start_wa_media_flow,
+)
 from jarvis_inbox import fetch_emails, reply_to_email, send_email
 from jarvis_memory import (
     add_memory,
@@ -81,6 +88,19 @@ PERSONA = (
 )
 
 
+
+INTERACTIVE_CLI = (
+    not any("jarvis_api" in str(a).lower() or "uvicorn" in str(a).lower() for a in sys.argv)
+    and bool(sys.stdin and sys.stdin.isatty())
+)
+
+
+def _cli_input(prompt: str = "") -> str:
+    if not INTERACTIVE_CLI:
+        return ""
+    return input(prompt)
+
+
 def _clean_reply(text: str) -> str:
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
     text = text.replace("<think>", "").replace("</think>", "").strip()
@@ -116,25 +136,40 @@ def _remember_turn(user_text: str, assistant_text: str):
         del CHAT_HISTORY[:-10]
 
 
-def _send_whatsapp_desktop(phone: str, msg: str) -> tuple[bool, str]:
+def _send_whatsapp_desktop(
+    phone: str,
+    msg: str = "",
+    file_path: str = "",
+    stage_only: bool = False,
+) -> tuple[bool, str]:
     ps_script = os.path.join(os.path.dirname(__file__), "wa_send.ps1")
     if not os.path.exists(ps_script):
         return False, "MISSING_WA_SEND_PS1"
 
-    b64 = base64.b64encode(msg.encode("utf-8")).decode("ascii")
+    b64 = base64.b64encode((msg or "").encode("utf-8")).decode("ascii") if msg else ""
+    cmd = [
+        "powershell", "-STA", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", ps_script, "-Phone", phone,
+    ]
+    if b64:
+        cmd.extend(["-MessageB64", b64])
+    if file_path:
+        cmd.extend(["-FilePath", file_path])
+    if stage_only:
+        cmd.append("-StageOnly")
+
     res = subprocess.run(
-        [
-            "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-            "-File", ps_script, "-Phone", phone, "-MessageB64", b64,
-        ],
+        cmd,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=45 if file_path else 30,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     lines = (res.stdout or "").strip().splitlines()
     status = lines[-1].strip() if lines else "UNKNOWN"
-    return (res.returncode == 0 and status == "SENT"), status
+    ok = res.returncode == 0 and status in ("SENT", "SENT_MEDIA", "STAGED")
+    return ok, status
+
 
 
 def _frida_disambiguate(user_request: str, candidates: list[dict]) -> tuple[dict | None, float]:
@@ -177,11 +212,20 @@ def _select_contact(query_name: str, full_text: str, require_phone: bool = True)
         print(f"[Memory+FRIDA] Matched '{query_name}' -> {frida_pick['name']} (conf={frida_conf:.2f})")
         return frida_pick
 
+    if not INTERACTIVE_CLI:
+        if frida_pick and frida_conf >= 0.55:
+            print(f"[Memory+FRIDA] Headless matched '{query_name}' -> {frida_pick['name']} (conf={frida_conf:.2f})")
+            return frida_pick
+        if top_k and top_k[0]["score"] >= 0.65:
+            print(f"[Memory] Headless top match '{query_name}' -> {top_k[0]['name']} (score={top_k[0]['score']:.2f})")
+            return top_k[0]
+        return None
+
     print(f"\nWho did you mean by '{query_name}'?")
     for i, c in enumerate(top_k, 1):
         info = c["phone"] if require_phone else (c["email"] or c["phone"])
         print(f"  {i}. {c['name']} ({info})  [{c['profile_text']}]")
-    pick = input("Pick a number (or Enter to cancel): ").strip()
+    pick = _cli_input("Pick a number (or Enter to cancel): ").strip()
     if pick.isdigit() and 1 <= int(pick) <= len(top_k):
         chosen = top_k[int(pick) - 1]
         if query_name.strip().lower() != chosen["name"].lower():
@@ -189,6 +233,7 @@ def _select_contact(query_name: str, full_text: str, require_phone: bool = True)
             print(f"[Memory] Learned: '{query_name}' -> {chosen['name']}")
         return chosen
     return None
+
 
 
 def _is_calendar_request(text: str) -> bool:
@@ -240,7 +285,7 @@ def _resolve_target_event(events: list[dict], event_index: int | None, match_tit
     print("\nWhich calendar event did you mean?")
     for i, ev in enumerate(events[:6], 1):
         print(f"  {i}. {ev['summary']} ({ev['when']})")
-    pick = input("Pick a number (or Enter to cancel): ").strip()
+    pick = _cli_input("Pick a number (or Enter to cancel): ").strip()
     if pick.isdigit() and 1 <= int(pick) <= min(6, len(events)):
         return events[int(pick) - 1]
     return None
@@ -441,7 +486,7 @@ def handle_calendar(text: str) -> str:
         print("--------------------")
 
         if CONFIRM_CALENDAR:
-            if input("Add to Google Calendar? (y/n): ").strip().lower() != "y":
+            if _cli_input("Add to Google Calendar? (y/n): ").strip().lower() != "y":
                 return "Event cancelled."
 
         try:
@@ -497,7 +542,7 @@ def handle_calendar(text: str) -> str:
         print("-----------------------")
 
         if CONFIRM_CALENDAR:
-            if input("Update this event? (y/n): ").strip().lower() != "y":
+            if _cli_input("Update this event? (y/n): ").strip().lower() != "y":
                 return "Update cancelled."
 
         try:
@@ -529,7 +574,7 @@ def handle_calendar(text: str) -> str:
         print("-----------------------")
 
         if CONFIRM_CALENDAR:
-            if input("Delete this event from Google Calendar? (y/n): ").strip().lower() != "y":
+            if _cli_input("Delete this event from Google Calendar? (y/n): ").strip().lower() != "y":
                 return "Deletion cancelled."
 
         try:
@@ -592,39 +637,237 @@ def handle_remember(text: str) -> str:
     return f"Got it. Updated {chosen['name']} ({chosen['phone'] or 'no phone'}) [{saved or 'saved'}]."
 
 
+LAST_ACTIVE_EMAIL = None
+
+_ORDINAL_WORDS = {
+    "first": 1, "1st": 1, "one": 1,
+    "second": 2, "2nd": 2, "two": 2,
+    "third": 3, "3rd": 3, "three": 3,
+    "fourth": 4, "4th": 4, "four": 4,
+    "fifth": 5, "5th": 5, "five": 5,
+    "sixth": 6, "6th": 6, "six": 6,
+    "seventh": 7, "7th": 7, "seven": 7,
+    "eighth": 8, "8th": 8, "eight": 8,
+    "ninth": 9, "9th": 9, "nine": 9,
+    "tenth": 10, "10th": 10, "ten": 10,
+}
+
+
+def _extract_email_index(text: str) -> int | None:
+    low = (text or "").lower()
+
+    m = re.search(r"\b(\d{1,2})(?:st|nd|rd|th)\b", low)
+    if m:
+        return int(m.group(1)) - 1
+
+    m = re.search(r"(?:email|mail|gmail|message|#|number|no\.?|to)\s*#?(\d{1,2})\b", low)
+    if m:
+        return int(m.group(1)) - 1
+
+    m = re.search(r"\b(?:read|open|show|view|check)\s+#?(\d{1,2})\b", low)
+    if m:
+        return int(m.group(1)) - 1
+
+    for word, num in _ORDINAL_WORDS.items():
+        if word in ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"):
+            if re.search(rf"\b(?:email|mail|gmail|message|number)\s+{word}\b", low):
+                return num - 1
+        elif re.search(
+            rf"\b{word}\s+(?:email|mail|gmail|message|one)\b|\b(?:read|open|show|view|reply\s+to)\s+(?:the\s+)?{word}\b",
+            low,
+        ):
+            return num - 1
+
+    return None
+
+
+def _email_gmail_url(m: dict) -> str:
+    tid = m.get("thread_id") or m.get("id") or ""
+    if tid:
+        return f"https://mail.google.com/mail/u/0/#all/{tid}"
+    return "https://mail.google.com/mail/u/0/#inbox"
+
+
+def _is_gmail_request(text: str) -> bool:
+    low = (text or "").strip().lower()
+    if not low or re.search(r"https?://", low):
+        return False
+    if re.search(r"\b(gmail|inbox)\b", low) and not re.search(r"\b(search\s+the\s+web|google\s+for)\b", low):
+        return True
+    if re.search(r"\b(email|emails|mail|mails)\b", low):
+        if re.search(
+            r"\b(open|read|show|check|list|view|unread|latest|newest|reply|send|write|draft|compose|triage|summarize|which|need|have to)\b",
+            low,
+        ) or _extract_email_index(low) is not None:
+            return True
+    if LAST_EMAILS and not re.search(r"\b(file|files|folder|folders|path|item|pdf|doc|docx|event|meeting)\b", low):
+        if re.search(
+            r"\b(read|open|show|view)\s+(the\s+)?(#?\d{1,2}|\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)(\s+one)?\b",
+            low,
+        ):
+            return True
+    if LAST_ACTIVE_EMAIL and re.search(r"\b(open\s+(it|this|that)(\s+in\s+gmail)?|reply\s+to\s+(it|this|that))\b", low):
+        return True
+    return False
+
+
+def _pick_target_email(text: str, interactive: bool = False) -> dict | None:
+    global LAST_EMAILS, LAST_ACTIVE_EMAIL
+    if not LAST_EMAILS:
+        LAST_EMAILS = fetch_emails(limit=10, query="in:inbox")
+    if not LAST_EMAILS:
+        return None
+
+    low = (text or "").lower()
+
+    idx = _extract_email_index(low)
+    if idx is not None and 0 <= idx < len(LAST_EMAILS):
+        return LAST_EMAILS[idx]
+
+    if LAST_ACTIVE_EMAIL and re.search(r"\b(it|this email|that email|this mail|that mail|this one|that one)\b", low):
+        return LAST_ACTIVE_EMAIL
+
+    if any(w in low for w in ("latest", "last email", "newest", "most recent")):
+        return LAST_EMAILS[0]
+
+    for m in LAST_EMAILS:
+        sender_tokens = [t for t in re.split(r"[^a-z0-9]+", (m.get("sender_name") or "").lower()) if len(t) >= 3]
+        subject_tokens = [t for t in re.split(r"[^a-z0-9]+", (m.get("subject") or "").lower()) if len(t) >= 4]
+        if any(re.search(rf"\b{re.escape(tok)}\b", low) for tok in sender_tokens):
+            return m
+        if m.get("sender_email") and m["sender_email"].lower() in low:
+            return m
+        if any(re.search(rf"\b{re.escape(tok)}\b", low) for tok in subject_tokens[:5]):
+            return m
+
+    if interactive:
+        import sys
+        if sys.stdin and sys.stdin.isatty():
+            print("\nWhich email do you want?")
+            for i, m in enumerate(LAST_EMAILS[:8], 1):
+                print(f"  {i}. {m['sender_name']} <{m['sender_email']}> - {m['subject']}")
+            pick = _cli_input("Pick a number (or Enter to cancel): ").strip()
+            if pick.isdigit() and 1 <= int(pick) <= min(8, len(LAST_EMAILS)):
+                return LAST_EMAILS[int(pick) - 1]
+    return None
+
+
+def _format_opened_email(m: dict, index_num: int | None = None, opened_browser: bool = False) -> str:
+    url = _email_gmail_url(m)
+    num_tag = f" (#{index_num})" if index_num else ""
+    status_line = f"Opened email{num_tag} in Gmail.\n\n" if opened_browser else f"**Email{num_tag}**\n\n"
+    body_text = (m.get("body") or m.get("snippet") or "(No body text)").strip()
+    if len(body_text) > 2200:
+        body_text = body_text[:2200].rstrip() + "\n...(truncated)"
+
+    return (
+        f"{status_line}"
+        f"**From:** {m.get('sender_name', '')} <{m.get('sender_email', '')}>\n"
+        f"**Subject:** {m.get('subject', '(No subject)')}\n"
+        f"**Date:** {m.get('date', '')}\n"
+        f"**Link:** [Open in Gmail]({url})\n\n"
+        f"---\n\n"
+        f"{body_text}\n\n"
+        f"_(Say 'open it in gmail' to launch in browser, or 'reply to it saying ...' to respond.)_"
+    )
+
+
 def handle_inbox(text: str) -> str:
-    global LAST_EMAILS
-    low = text.lower()
+    global LAST_EMAILS, LAST_ACTIVE_EMAIL
+    low = (text or "").strip().lower()
 
     if re.search(r"\breply\b", low) and not any(
         p in low for p in ("which", "need to reply", "have to reply", "should i reply", "to reply to")
     ):
         return handle_email_reply(text)
 
+    # 1. Explicit request to open or read a specific email (#N, 3rd email, sender, or last active email)
+    idx_req = _extract_email_index(low)
+    wants_open_browser = bool(re.search(r"\b(open|launch|browser|chrome|edge)\b", low))
+    has_sender_target = bool(re.search(r"\b(email|mail|gmail|message)\s+(from|about|by)\s+\w+", low))
+    refers_active = bool(LAST_ACTIVE_EMAIL and re.search(r"\b(open|read)\s+(it|this|that)(\s+in\s+gmail)?\b", low))
+
+    if idx_req is not None or has_sender_target or refers_active:
+        try:
+            target = _pick_target_email(text, interactive=False)
+        except Exception as e:
+            return f"Gmail error: {e}"
+
+        if not target:
+            count = len(LAST_EMAILS)
+            return f"I couldn't find that email (currently holding {count} inbox emails). Say 'open gmail' to refresh the list."
+
+        LAST_ACTIVE_EMAIL = target
+        try:
+            index_num = LAST_EMAILS.index(target) + 1
+        except ValueError:
+            index_num = (idx_req + 1) if idx_req is not None else None
+
+        opened = False
+        if wants_open_browser:
+            webbrowser.open(_email_gmail_url(target))
+            opened = True
+
+        if "summarize" in low or "summary" in low:
+            summary = ask_llm(
+                "Summarize this email concisely in 2-4 crisp bullet points and note if a reply or action is needed.",
+                f"From: {target['from_raw']}\nDate: {target['date']}\nSubject: {target['subject']}\n\n{target['body'][:2000]}",
+                0.2,
+            )
+            url = _email_gmail_url(target)
+            prefix = f"Opened email #{index_num} in Gmail.\n\n" if opened else ""
+            return (
+                f"{prefix}**From:** {target['sender_name']} <{target['sender_email']}>\n"
+                f"**Subject:** {target['subject']}\n"
+                f"**Date:** {target['date']}\n"
+                f"**Link:** [Open in Gmail]({url})\n\n"
+                f"{summary}"
+            )
+
+        return _format_opened_email(target, index_num=index_num, opened_browser=opened)
+
+    # 2. Fetch fresh list (unread-only if requested, otherwise inbox)
+    unread_only = bool(re.search(r"\bunread\b", low))
+    gmail_query = "is:unread in:inbox" if unread_only else "in:inbox"
+
+    opened_inbox_browser = False
+    if re.search(r"\b(open\s+gmail\s+in\s+browser|launch\s+gmail|open\s+gmail\s+(website|app|page|tab)|open\s+inbox\s+in\s+browser)\b", low):
+        webbrowser.open("https://mail.google.com/mail/u/0/#inbox")
+        opened_inbox_browser = True
+
     try:
-        emails = fetch_emails(limit=10, query="in:inbox")
+        emails = fetch_emails(limit=10, query=gmail_query)
     except Exception as e:
         return f"Gmail error: {e}"
 
     if not emails:
+        if unread_only:
+            return "You have no unread emails in your inbox. ([Open Gmail](https://mail.google.com/mail/u/0/#inbox))"
         return "Your inbox is empty."
 
     LAST_EMAILS = emails
 
     if any(w in low for w in ("latest", "newest", "last email", "recent email")) and "reply" not in low:
         m = emails[0]
+        LAST_ACTIVE_EMAIL = m
+        opened = False
+        if wants_open_browser:
+            webbrowser.open(_email_gmail_url(m))
+            opened = True
         summary = ask_llm(
             "Summarize this email concisely in 2-3 lines and state if a reply is needed.",
             f"From: {m['from_raw']}\nDate: {m['date']}\nSubject: {m['subject']}\n\n{m['body'][:1500]}",
             0.2,
         )
+        prefix = "Opened latest email (#1) in Gmail.\n\n" if opened else "Latest email (#1):\n"
         return (
-            f"Latest email (#1):\n"
-            f"  From: {m['sender_name']} <{m['sender_email']}>\n"
-            f"  Subject: {m['subject']}\n"
-            f"  Date: {m['date']}\n\n"
+            f"{prefix}"
+            f"**From:** {m['sender_name']} <{m['sender_email']}>\n"
+            f"**Subject:** {m['subject']}\n"
+            f"**Date:** {m['date']}\n"
+            f"**Link:** [Open in Gmail]({_email_gmail_url(m)})\n\n"
             f"{summary}\n\n"
-            f"(Say 'reply to email 1 saying ...' to respond.)"
+            f"_(Say 'read email 1' for full text, 'open email 1' to open in Gmail, or 'reply to email 1 saying ...'.)_"
         )
 
     if any(w in low for w in ("need", "have to reply", "should i reply", "important", "action", "triage", "reply to")):
@@ -642,47 +885,19 @@ def handle_inbox(text: str) -> str:
             "For each email that needs a reply, list its number (#1, #2, etc.), sender, subject, and a 1-line reason.\n"
             "If none need a reply, say so clearly.\n\n" + "\n".join(compact)
         )
-        triage = ask_llm("You are an executive email triage assistant. Be crisp and accurate.", prompt, 0.2)
-        return f"{triage}\n\n(Say 'reply to email <number> saying ...' to reply directly.)"
+        triage_txt = ask_llm("You are an executive email triage assistant. Be crisp and accurate.", prompt, 0.2)
+        return f"{triage_txt}\n\n_(Say 'open email <number>' to open in Gmail or 'reply to email <number> saying ...'.)_"
 
-    lines = ["Latest inbox emails:"]
-    for i, m in enumerate(emails[:5], 1):
+    heading = "Unread inbox emails:" if unread_only else "Latest inbox emails:"
+    prefix = "Opened Gmail in your browser.\n\n" if opened_inbox_browser else ""
+    lines = [f"{prefix}**{heading}** ([Open Gmail](https://mail.google.com/mail/u/0/#inbox))"]
+    for i, m in enumerate(emails[:8], 1):
         tag = "[UNREAD] " if m["is_unread"] else ""
-        lines.append(f"  {i}. {tag}{m['sender_name']} - {m['subject']}")
-    lines.append("\nSay 'which emails do I have to reply to' or 'reply to email <number> saying ...'.")
+        lines.append(f"{i}. {tag}**{m['sender_name']}** ? {m['subject']}")
+    lines.append(
+        "\n_(Say 'read the 3rd email' to read here, 'open the 3rd email' to open it in Gmail, or 'open gmail in browser'.)_"
+    )
     return "\n".join(lines)
-
-
-def _pick_target_email(text: str) -> dict | None:
-    global LAST_EMAILS
-    if not LAST_EMAILS:
-        LAST_EMAILS = fetch_emails(limit=10, query="in:inbox")
-    if not LAST_EMAILS:
-        return None
-
-    low = text.lower()
-
-    num_match = re.search(r"(?:email|mail|message|#|number|to)\s*#?(\d{1,2})\b", low)
-    if num_match:
-        idx = int(num_match.group(1)) - 1
-        if 0 <= idx < len(LAST_EMAILS):
-            return LAST_EMAILS[idx]
-
-    if any(w in low for w in ("latest", "last", "newest", "first")):
-        return LAST_EMAILS[0]
-
-    for m in LAST_EMAILS:
-        sender_tokens = [t for t in re.split(r"[^a-z0-9]+", m["sender_name"].lower()) if len(t) >= 3]
-        if any(tok in low for tok in sender_tokens) or (m["sender_email"] and m["sender_email"].lower() in low):
-            return m
-
-    print("\nWhich email do you want to reply to?")
-    for i, m in enumerate(LAST_EMAILS[:5], 1):
-        print(f"  {i}. {m['sender_name']} <{m['sender_email']}> - {m['subject']}")
-    pick = input("Pick a number (or Enter to cancel): ").strip()
-    if pick.isdigit() and 1 <= int(pick) <= min(5, len(LAST_EMAILS)):
-        return LAST_EMAILS[int(pick) - 1]
-    return None
 
 
 def handle_email_reply(text: str) -> str:
@@ -707,7 +922,7 @@ def handle_email_reply(text: str) -> str:
     subj = target["subject"] if target["subject"].lower().startswith("re:") else f"Re: {target['subject']}"
     print(f"\n--- GMAIL REPLY ---\nTo: {target['reply_email']}\nSubject: {subj}\n\n{reply_body}\n-------------------")
     if CONFIRM_EMAIL:
-        if input("Send this reply now? (y/n): ").strip().lower() != "y":
+        if _cli_input("Send this reply now? (y/n): ").strip().lower() != "y":
             return "Reply cancelled."
 
     try:
@@ -740,7 +955,10 @@ def handle_email_send(text: str) -> str:
             to = chosen["email"]
 
     if not to:
-        to = input("No email address found for that contact. Enter recipient email (or Enter to cancel): ").strip()
+        if not INTERACTIVE_CLI:
+            who = to_name or "that contact"
+            return f"No email address found for '{who}'. Include their email address (or say 'on whatsapp' if you meant WhatsApp)."
+        to = _cli_input("No email address found for that contact. Enter recipient email (or Enter to cancel): ").strip()
         if not to:
             return "Email cancelled."
 
@@ -748,7 +966,7 @@ def handle_email_send(text: str) -> str:
     body = (data.get("body") or "").strip()
     print(f"\n--- GMAIL SEND ---\nTo: {to}\nSubject: {subj}\n\n{body}\n------------------")
     if CONFIRM_EMAIL:
-        if input("Send this email now via Gmail? (y/n): ").strip().lower() != "y":
+        if _cli_input("Send this email now via Gmail? (y/n): ").strip().lower() != "y":
             return "Email cancelled."
 
     try:
@@ -761,11 +979,27 @@ def handle_email_send(text: str) -> str:
 
 
 def handle_email(text: str) -> str:
-    low = text.lower()
-    if any(p in low for p in ("latest email", "check email", "check gmail", "read email", "read my mail", "inbox", "which email", "need to reply", "have to reply")):
-        return handle_inbox(text)
-    if re.search(r"\breply\b", low):
+    low = (text or "").lower()
+    if re.search(r"\b(send|write|draft|compose)\s+(an?\s+)?(email|mail|gmail)\b", low):
+        return handle_email_send(text)
+    if re.search(r"\breply\b", low) and not any(
+        p in low for p in ("which", "need to reply", "have to reply", "should i reply", "to reply to")
+    ):
         return handle_email_reply(text)
+    if (
+        _extract_email_index(low) is not None
+        or any(
+            p in low
+            for p in (
+                "open gmail", "open inbox", "open email", "open mail", "launch gmail",
+                "open it", "open this", "open that",
+                "latest email", "check email", "check gmail", "read email", "read my mail",
+                "read the ", "show email", "unread", "inbox", "which email", "need to reply",
+                "have to reply", "triage", "summarize email", "email from", "mail from",
+            )
+        )
+    ):
+        return handle_inbox(text)
     return handle_email_send(text)
 
 
@@ -778,6 +1012,16 @@ def handle_whatsapp(text: str) -> str:
     if "open" in low and not has_send_word and not raw_phone:
         os.startfile("whatsapp:")
         return "Opened WhatsApp."
+
+    if has_send_word and looks_like_wa_media_request(text):
+        return start_wa_media_flow(
+            text,
+            ask_llm_fn=ask_llm,
+            select_contact_fn=_select_contact,
+            normalize_phone_fn=normalize_phone,
+            last_files=LAST_FILES,
+            last_wa_draft=LAST_WA_DRAFT,
+        )
 
     recent_ctx = "\n".join(f"{m['role']}: {m['content']}" for m in CHAT_HISTORY[-4:])
     prompt = (
@@ -837,7 +1081,7 @@ def handle_whatsapp(text: str) -> str:
 
     print(f"\n--- WHATSAPP ---\nTo: {label} ({phone})\nMessage: {msg}\n----------------")
     if CONFIRM_WHATSAPP:
-        if input("Send now? (y/n): ").strip().lower() != "y":
+        if _cli_input("Send now? (y/n): ").strip().lower() != "y":
             return "Message cancelled."
 
     sent, status = _send_whatsapp_desktop(phone, msg)
@@ -855,8 +1099,19 @@ def handle_search(text: str) -> str:
 
 
 
+def _is_whatsapp_request(text: str) -> bool:
+    low = (text or '').strip().lower()
+    return bool(re.search(r'\bwhatsapp\b', low))
+
+
 def _is_pc_request(text: str) -> bool:
     low = text.strip().lower()
+    if re.search(r"\b(gmail|email|emails|mail|mails|inbox)\b", low):
+        return False
+    if _is_gmail_request(text):
+        return False
+    if _is_whatsapp_request(text):
+        return False
     if low.startswith(("send whatsapp", "whatsapp ", "send gmail", "check gmail", "read email", "check email", "open gmail", "open inbox", "open email", "open mail")):
         return False
     if _is_calendar_request(text):
@@ -1115,6 +1370,17 @@ def handle_briefing(text: str) -> str:
 
 def handle(text: str) -> str:
     low = text.lower()
+    if has_pending_wa_media():
+        pending_reply = handle_pending_wa_media(
+            text,
+            send_fn=_send_whatsapp_desktop,
+            record_usage_fn=record_usage,
+        )
+        if pending_reply is not None:
+            print("[Router] intent=whatsapp_media_confirm")
+            _remember_turn(text, pending_reply)
+            return pending_reply
+
     if low.startswith("remember"):
         reply = handle_remember(text)
         _remember_turn(text, reply)
@@ -1177,7 +1443,7 @@ if __name__ == "__main__":
     print(f"Jarvis online (FRIDA + MiniCPM-o 4.5 + Memory + Gmail + Calendar | {n} contacts). Type 'exit' to quit.\n")
     while True:
         try:
-            user_in = input("You: ").strip()
+            user_in = _cli_input("You: ").strip()
         except (EOFError, KeyboardInterrupt):
             break
         if not user_in or user_in.lower() in ("exit", "quit"):

@@ -1,9 +1,12 @@
-﻿param(
+param(
     [Parameter(Mandatory=$true)][string]$Phone,
-    [Parameter(Mandatory=$true)][string]$MessageB64,
+    [string]$MessageB64 = "",
+    [string]$FilePath = "",
+    [switch]$StageOnly,
     [int]$TimeoutSec = 18
 )
 
+Add-Type -AssemblyName System.Windows.Forms
 Add-Type @"
 using System;
 using System.Diagnostics;
@@ -129,7 +132,6 @@ public class WaNative {
         uint fgTid = GetWindowThreadProcessId(fg, out dummy);
         uint curTid = GetCurrentThreadId();
 
-        // Brief Alt tap unlocks SetForegroundWindow on Windows 11
         SendInput(2, new[] { KeyEvent(0x12, false), KeyEvent(0x12, true) }, Marshal.SizeOf(typeof(INPUT)));
 
         if (fgTid != 0 && fgTid != curTid) AttachThreadInput(curTid, fgTid, true);
@@ -156,15 +158,44 @@ public class WaNative {
         System.Threading.Thread.Sleep(30);
         SendInput(1, new[] { KeyEvent(0x11, true) }, size);
     }
+
+    public static void SendCtrlV() {
+        int size = Marshal.SizeOf(typeof(INPUT));
+        SendInput(1, new[] { KeyEvent(0x11, false) }, size);
+        System.Threading.Thread.Sleep(35);
+        SendInput(1, new[] { KeyEvent(0x56, false) }, size);
+        System.Threading.Thread.Sleep(45);
+        SendInput(1, new[] { KeyEvent(0x56, true) }, size);
+        System.Threading.Thread.Sleep(35);
+        SendInput(1, new[] { KeyEvent(0x11, true) }, size);
+    }
 }
 "@
 
-$msg = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($MessageB64))
+$msg = ""
+if (-not [string]::IsNullOrEmpty($MessageB64)) {
+    $msg = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($MessageB64))
+}
+
+$hasFile = -not [string]::IsNullOrWhiteSpace($FilePath)
+if ($hasFile) {
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        Write-Output "FILE_NOT_FOUND"
+        exit 3
+    }
+    $FilePath = (Resolve-Path -LiteralPath $FilePath).Path
+}
+
 $existingHwnd = [WaNative]::FindWhatsAppWindow()
 $wasOpen = ($existingHwnd -ne [IntPtr]::Zero) -and (-not [WaNative]::IsIconic($existingHwnd))
 
-$encoded = [System.Uri]::EscapeDataString($msg)
-Start-Process "whatsapp://send?phone=$Phone&text=$encoded"
+if ($hasFile) {
+    # Open target chat cleanly with focus on compose box (caption is pasted after attachment preview opens)
+    Start-Process "whatsapp://send?phone=$Phone"
+} else {
+    $encoded = [System.Uri]::EscapeDataString($msg)
+    Start-Process "whatsapp://send?phone=$Phone&text=$encoded"
+}
 
 $deadline = (Get-Date).AddSeconds($TimeoutSec)
 $hwnd = [IntPtr]::Zero
@@ -193,10 +224,62 @@ if (-not [WaNative]::IsWhatsAppForeground($hwnd)) {
     exit 2
 }
 
-Start-Sleep -Milliseconds 200
-[WaNative]::SendEnter()
-Start-Sleep -Milliseconds 250
-[WaNative]::SendCtrlEnter()
+if (-not $hasFile) {
+    Start-Sleep -Milliseconds 200
+    [WaNative]::SendEnter()
+    Start-Sleep -Milliseconds 250
+    [WaNative]::SendCtrlEnter()
+    Write-Output "SENT"
+    exit 0
+}
 
-Write-Output "SENT"
+# Put file on Windows clipboard as a FileDropList and paste into WhatsApp Desktop
+try {
+    $dropList = New-Object System.Collections.Specialized.StringCollection
+    [void]$dropList.Add($FilePath)
+    [System.Windows.Forms.Clipboard]::SetFileDropList($dropList)
+} catch {
+    Write-Output "CLIPBOARD_FAILED"
+    exit 4
+}
+
+Start-Sleep -Milliseconds 200
+[WaNative]::SendCtrlV()
+
+# Adaptive wait for WhatsApp attachment preview (longer for videos & large files)
+$fi = Get-Item -LiteralPath $FilePath
+$ext = $fi.Extension.ToLowerInvariant()
+$sizeMB = $fi.Length / 1MB
+$waitMs = 2300
+if ($ext -in @(".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".3gp")) {
+    $waitMs += 1800
+}
+$waitMs += [Math]::Min(4500, [int]($sizeMB * 140))
+Start-Sleep -Milliseconds $waitMs
+
+# Optional caption (pasted into the active caption field of the attachment preview)
+if (-not [string]::IsNullOrWhiteSpace($msg)) {
+    try {
+        [System.Windows.Forms.Clipboard]::SetText($msg)
+        Start-Sleep -Milliseconds 150
+        [WaNative]::SendCtrlV()
+        Start-Sleep -Milliseconds 450
+    } catch {}
+}
+
+if ($StageOnly) {
+    Write-Output "STAGED"
+    exit 0
+}
+
+# Re-ensure focus before pressing Enter to send the attachment
+for ($i = 0; $i -lt 3; $i++) {
+    if ([WaNative]::IsWhatsAppForeground($hwnd)) { break }
+    [WaNative]::ForceFocus($hwnd)
+    Start-Sleep -Milliseconds 150
+}
+
+[WaNative]::SendEnter()
+Start-Sleep -Milliseconds 300
+Write-Output "SENT_MEDIA"
 exit 0
