@@ -26,3 +26,5 @@ logs/
 *.exe
 start_llama.ps1
 *.pyc
+models/
+*.gguf
