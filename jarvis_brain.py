@@ -33,9 +33,14 @@ from jarvis_wa_media import (
 from jarvis_inbox import fetch_emails, reply_to_email, send_email
 from jarvis_memory import (
     add_memory,
+    build_recalled_context,
+    clear_chat_history,
     delete_memory,
     format_memories_table,
     list_memories,
+    load_recent_chat_history,
+    maybe_extract_passive_memory,
+    save_chat_turn,
     search_memories,
 )
 from jarvis_graph import (
@@ -77,7 +82,7 @@ LAST_EMAILS: list[dict] = []
 LAST_EVENTS: list[dict] = []
 LAST_FILES: list[dict] = []
 LAST_MEMORIES: list[dict] = []
-CHAT_HISTORY: list[dict] = []
+CHAT_HISTORY: list[dict] = load_recent_chat_history(limit=10)
 LAST_WA_DRAFT: dict = {"contact": "", "phone": "", "label": "", "message": ""}
 
 PERSONA = (
@@ -110,7 +115,12 @@ def _clean_reply(text: str) -> str:
 
 
 def ask_llm(system: str, user: str, temperature: float = 0.4, max_tokens: int = 512, use_history: bool = False) -> str:
-    messages = [{"role": "system", "content": system}]
+    sys_prompt = system
+    if use_history:
+        recalled = build_recalled_context(user, top_k=4)
+        if recalled:
+            sys_prompt = f"{system}\n\n{recalled}"
+    messages = [{"role": "system", "content": sys_prompt}]
     if use_history and CHAT_HISTORY:
         messages.extend(CHAT_HISTORY[-6:])
     messages.append({"role": "user", "content": user})
@@ -131,11 +141,14 @@ def ask_llm(system: str, user: str, temperature: float = 0.4, max_tokens: int = 
     return reply or "I drew a blank on that one. Try rephrasing."
 
 
-def _remember_turn(user_text: str, assistant_text: str):
+def _remember_turn(user_text: str, assistant_text: str, extract_facts: bool = False):
     CHAT_HISTORY.append({"role": "user", "content": user_text})
     CHAT_HISTORY.append({"role": "assistant", "content": assistant_text})
     if len(CHAT_HISTORY) > 10:
         del CHAT_HISTORY[:-10]
+    save_chat_turn(user_text, assistant_text, keep_last=40)
+    if extract_facts:
+        maybe_extract_passive_memory(user_text, assistant_text, LLM_URL)
 
 
 def _send_whatsapp_desktop(
@@ -614,10 +627,11 @@ def handle_remember(text: str) -> str:
 
     if raw_phone:
         chosen = find_or_create_by_phone(raw_phone, fallback_name=alias or relation or raw_phone)
-    elif contact:
+    elif contact and contact.lower() in text.lower():
         chosen = _select_contact(contact, text, require_phone=False)
     else:
-        return "Tell me which contact name or phone number to attach that memory to."
+        res = add_memory(re.sub(r"^remember\s+(?:that\s+)?", "", text, flags=re.IGNORECASE).strip(), category="general")
+        return f"Saved to long-term memory (#{res.get('id')}): {res.get('content')}"
 
     if not chosen:
         return f"Couldn't find '{contact}' in your contacts."
@@ -1215,19 +1229,25 @@ def handle_pc(text: str) -> str:
     return "Tell me which file to find, app to open, or system control to run."
 
 
+def _normalize_remember_typos(text: str) -> str:
+    return re.sub(r"^(?:remeber|rember|remembr|rememeber)\b", "remember", (text or "").strip(), flags=re.IGNORECASE)
+
+
 def _is_semantic_memory_request(text: str) -> bool:
-    low = text.strip().lower()
+    low = _normalize_remember_typos(text).lower()
     if low.startswith(("send whatsapp", "whatsapp ", "send gmail", "check gmail", "read email", "check email")):
         return False
 
     # Keep contact-specific saves (phone numbers, emails, relationship aliases) routed to contact memory
     if re.search(r"\b\d{10,13}\b", low) or "@" in low:
         return False
-    if re.match(r"^remember\s+[a-z]+\s+is\s+(my\s+)?(mom|mummy|mother|dad|papa|father|brother|sister|friend|boss|professor|sir|maam|uncle|aunt|cousin)\b", low):
+    if re.match(r"^remember\s+[a-z]+(?:\s+[a-z]+)?\s+is\s+(?:my\s+)?(mom|mummy|mother|dad|papa|father|brother|sister|friend|boss|professor|sir|maam|uncle|aunt|cousin|partner|teammate)\b", low):
+        return False
+    if re.match(r"^remember\s+(?:contact|number|phone|email)\b", low):
         return False
 
     patterns = (
-        r"^(remember\s+(that|my|our|the)|note that|save note|save memory|memorize|keep in mind|don't forget|dont forget)\b",
+        r"^(remember|note that|save note|save memory|memorize|keep in mind|don't forget|dont forget)\b",
         r"^(recall|what do you remember|do you remember|search memories|search my notes|my notes on|from memory)\b",
         r"^(list|show|view)\s+(all\s+)?(my\s+)?(memories|notes|saved facts|graph|knowledge graph)\b",
         r"^(show|view)\s+graph\b",
@@ -1375,6 +1395,7 @@ def handle_briefing(text: str) -> str:
 
 
 def handle(text: str, images: list[str] | None = None) -> str:
+    text = _normalize_remember_typos(text)
     low = text.lower()
     if images:
         print(f"[Router] intent=vision_upload ({len(images)} image(s))")
@@ -1393,6 +1414,17 @@ def handle(text: str, images: list[str] | None = None) -> str:
             _remember_turn(text, pending_reply)
             return pending_reply
 
+    if re.match(r"^(?:clear|reset|wipe)\s+(?:the\s+|my\s+)?(?:chat\s+history|conversation\s+history|session\s+history)", low):
+        CHAT_HISTORY.clear()
+        deleted = clear_chat_history()
+        return f"Cleared persistent chat history ({deleted} saved messages removed). Long-term memories remain intact."
+
+    if _is_semantic_memory_request(text):
+        print("[Router] intent=memory")
+        reply = handle_memory(text)
+        _remember_turn(text, reply)
+        return reply
+
     if low.startswith("remember"):
         reply = handle_remember(text)
         _remember_turn(text, reply)
@@ -1401,12 +1433,6 @@ def handle(text: str, images: list[str] | None = None) -> str:
     if is_briefing_request(text):
         print("[Router] intent=briefing")
         reply = handle_briefing(text)
-        _remember_turn(text, reply)
-        return reply
-
-    if _is_semantic_memory_request(text):
-        print("[Router] intent=memory")
-        reply = handle_memory(text)
         _remember_turn(text, reply)
         return reply
 
@@ -1440,14 +1466,24 @@ def handle(text: str, images: list[str] | None = None) -> str:
         _remember_turn(text, reply)
         return reply
 
+    # If long-term memory or Neo4j has a match and the user isn't explicitly asking for mail/calendar/messages,
+    # answer directly with recalled context instead of letting FRIDA guess an unrelated tool.
+    has_tool_cue = bool(re.search(r"\b(gmail|e-?mail|inbox|unread|whatsapp|calendar|schedule|meeting|event|weather|news)\b", low))
+    if not has_tool_cue and build_recalled_context(text, top_k=3):
+        print("[Router] intent=memory_recall_chat")
+        reply = ask_llm(PERSONA, text, use_history=True)
+        _remember_turn(text, reply, extract_facts=True)
+        return reply
+
     intent, conf = route(text)
     print(f"[FRIDA] intent={intent} (conf={conf:.2f})")
 
+    has_mail_cue = bool(re.search(r"\b(gmail|e-?mail|inbox|mail|mails|unread|subject|sent|reply)\b", low))
     if intent == "calendar":
         reply = handle_calendar(text)
-    elif intent == "inbox":
+    elif intent == "inbox" and has_mail_cue:
         reply = handle_inbox(text)
-    elif intent == "email":
+    elif intent == "email" and has_mail_cue:
         reply = handle_email(text)
     elif intent == "whatsapp":
         reply = handle_whatsapp(text)
@@ -1457,6 +1493,8 @@ def handle(text: str, images: list[str] | None = None) -> str:
         reply = "Hologram bridge not wired yet - we can connect hologram.html + jarvis_bridge.py next."
     else:
         reply = ask_llm(PERSONA, text, use_history=True)
+        _remember_turn(text, reply, extract_facts=True)
+        return reply
 
     _remember_turn(text, reply)
     return reply

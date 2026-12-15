@@ -1,4 +1,7 @@
-﻿import array
+import requests
+import threading
+import json
+import array
 import math
 import os
 import re
@@ -113,6 +116,16 @@ def _init_db(conn: sqlite3.Connection):
         """
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_category ON memories(category)")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at REAL NOT NULL
+        )
+        """
+    )
 
 
 def add_memory(content: str, category: str = "note", tags: str = "") -> dict:
@@ -309,6 +322,155 @@ def format_memories_table(rows: list[dict], show_score: bool = False) -> str:
                 )
     out.append(sep)
     return "\n".join(out)
+
+
+def save_chat_turn(user_text: str, assistant_text: str, keep_last: int = 40) -> None:
+    u = (user_text or "").strip()
+    a = (assistant_text or "").strip()
+    if not u and not a:
+        return
+    # Clip oversized tool outputs (e.g., long tables/PDF dumps) so DB stays compact
+    if len(a) > 1500:
+        a = a[:1500] + "\n...[truncated]..."
+    now = time.time()
+    try:
+        with sqlite3.connect(MEMORY_DB, timeout=2.0) as conn:
+            _init_db(conn)
+            if u:
+                conn.execute(
+                    "INSERT INTO chat_history (role, content, created_at) VALUES (?, ?, ?)",
+                    ("user", u, now),
+                )
+            if a:
+                conn.execute(
+                    "INSERT INTO chat_history (role, content, created_at) VALUES (?, ?, ?)",
+                    ("assistant", a, now + 0.001),
+                )
+            conn.execute(
+                "DELETE FROM chat_history WHERE id NOT IN (SELECT id FROM chat_history ORDER BY id DESC LIMIT ?)",
+                (max(10, int(keep_last)),),
+            )
+            conn.commit()
+    except sqlite3.Error as e:
+        print(f"[Memory] Failed to persist chat turn: {e}")
+
+
+def load_recent_chat_history(limit: int = 10) -> list[dict]:
+    try:
+        with sqlite3.connect(MEMORY_DB, timeout=2.0) as conn:
+            _init_db(conn)
+            rows = conn.execute(
+                "SELECT role, content FROM chat_history ORDER BY id DESC LIMIT ?",
+                (max(2, int(limit)),),
+            ).fetchall()
+        rows.reverse()
+        return [{"role": r, "content": c} for r, c in rows]
+    except sqlite3.Error as e:
+        print(f"[Memory] Failed to load chat history: {e}")
+        return []
+
+
+def clear_chat_history() -> int:
+    try:
+        with sqlite3.connect(MEMORY_DB, timeout=2.0) as conn:
+            _init_db(conn)
+            cur = conn.execute("DELETE FROM chat_history")
+            conn.commit()
+            return cur.rowcount or 0
+    except sqlite3.Error:
+        return 0
+
+
+def build_recalled_context(query: str, top_k: int = 4) -> str:
+    """Retrieve relevant long-term SQLite memories and Neo4j graph facts for a prompt."""
+    q = (query or "").strip()
+    if len(q) < 4:
+        return ""
+
+    blocks: list[str] = []
+    try:
+        hits = search_memories(q, top_k=top_k, min_score=0.46)
+        if hits:
+            mem_lines = [f"- [{h['category']}] {h['content']} (saved {h['date_str']})" for h in hits]
+            blocks.append("Relevant Long-Term Memories:\n" + "\n".join(mem_lines))
+    except Exception as e:
+        print(f"[Memory] Recall search skipped: {e}")
+
+    try:
+        from jarvis_graph import query_graph
+
+        links = query_graph(q, limit=6)
+        if links:
+            g_lines = [f"- {lk['subject']} --[{lk['relation']}]--> {lk['object']}" for lk in links]
+            blocks.append("Relevant Knowledge Graph Facts:\n" + "\n".join(g_lines))
+    except Exception:
+        pass
+
+    return "\n\n".join(blocks)
+
+
+_AUTO_FACT_CUE_RE = re.compile(
+    r"\b(my\s+(?:name|exam|test|viva|lab|project|course|subject|branch|college|university|roll|birthday|goal|deadline|schedule|preference)|"
+    r"i\s+(?:am|study|studying|work|working|prefer|like|dislike|live|need\s+to|have\s+(?:an?\s+)?(?:exam|test|viva|meeting|deadline))|"
+    r"i'm\s+(?:a|an|in|studying|working|preparing))\b",
+    re.IGNORECASE,
+)
+
+_AUTO_FACT_SKIP_RE = re.compile(
+    r"^(?:open|close|send|whatsapp|gmail|check|read|list|show|search|look|explain|summarize|remember|forget|delete|cancel|yes|no|stage)\b",
+    re.IGNORECASE,
+)
+
+
+def maybe_extract_passive_memory(user_text: str, assistant_text: str, llm_base_url: str) -> None:
+    """Non-blocking background extraction of durable personal facts from normal chat turns."""
+    u = (user_text or "").strip()
+    if len(u) < 16 or len(u) > 500:
+        return
+    if _AUTO_FACT_SKIP_RE.search(u) or not _AUTO_FACT_CUE_RE.search(u):
+        return
+
+    def _worker():
+        try:
+            prompt = (
+                "Extract up to 2 durable personal facts, preferences, or upcoming academic/work dates stated by the user.\n"
+                "Ignore temporary chit-chat, greetings, or generic questions. If there are NO durable personal facts, return {\"facts\": []}.\n"
+                'Return ONLY valid JSON: {"facts": [{"content": "...", "category": "academic|personal|project|preference", "tags": "tag1, tag2"}]}\n'
+                f"User message: {u}"
+            )
+            body = {
+                "model": "local",
+                "messages": [
+                    {"role": "system", "content": "You extract concise personal facts into strict JSON."},
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": 0.1,
+                "max_tokens": 180,
+                "chat_template_kwargs": {"enable_thinking": False},
+            }
+            r = requests.post(f"{llm_base_url.rstrip('/')}/chat/completions", json=body, timeout=45)
+            if r.status_code != 200:
+                return
+            raw = (r.json()["choices"][0]["message"].get("content") or "").strip()
+            s, e = raw.find("{"), raw.rfind("}") + 1
+            if s < 0 or e <= s:
+                return
+            data = json.loads(raw[s:e])
+            facts = data.get("facts") or []
+            for item in facts[:2]:
+                if not isinstance(item, dict):
+                    continue
+                fact_txt = (item.get("content") or "").strip()
+                if len(fact_txt) < 8:
+                    continue
+                cat = (item.get("category") or "personal").strip().lower()
+                tags = (item.get("tags") or "auto").strip().lower()
+                res = add_memory(fact_txt, category=cat, tags=tags)
+                print(f"[Memory-Auto] {res.get('status')}: {fact_txt}")
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 if __name__ == "__main__":
