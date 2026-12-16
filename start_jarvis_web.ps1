@@ -1,4 +1,4 @@
-﻿param(
+param(
     [switch]$AutoBoot
 )
 
@@ -94,7 +94,7 @@ function Start-Neo4jIfNeeded {
         $env:NEO4J_ACCEPT_LICENSE_AGREEMENT = "yes"
         $env:Path = "$(Join-Path $neo4jJavaHome 'bin');$env:Path"
 
-        Write-LaunchLog "Launching Neo4j silently on 7687..."
+        Write-LaunchLog "Stage 2: Launching Neo4j silently on 7687..."
         Start-Process "cmd.exe" -WindowStyle Hidden `
             -WorkingDirectory $neo4jHome `
             -ArgumentList @("/c", (Join-Path $neo4jHome "bin\neo4j.bat"), "console") `
@@ -105,17 +105,30 @@ function Start-Neo4jIfNeeded {
     }
 }
 
+function Start-LlamaIfNeeded {
+    if (-not (Test-PortOpen 8080) -and (Test-Path $llamaScript)) {
+        $hasCmd = (Get-Content $llamaScript | Where-Object { $_ -and $_ -notmatch "^\s*#" }).Count -gt 0
+        if ($hasCmd) {
+            Write-LaunchLog "Stage 2: Launching MiniCPM-o llama server on 8080..."
+            Start-Process powershell.exe -WindowStyle Hidden `
+                -WorkingDirectory $jarvisDir `
+                -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $llamaScript) `
+                -RedirectStandardOutput (Join-Path $logDir "llama.out.log") `
+                -RedirectStandardError (Join-Path $logDir "llama.err.log")
+        }
+    }
+}
+
 $wshell = New-Object -ComObject WScript.Shell
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
 Ensure-TrayRunning
 
 if ((Test-PortOpen 3000) -and (Test-PortOpen 8095)) {
+    Start-LlamaIfNeeded
     Start-Neo4jIfNeeded
-    if (-not $AutoBoot) {
-        Write-LaunchLog "Already running; opening browser immediately."
-        Start-Process "http://127.0.0.1:3000"
-    }
+    Write-LaunchLog "Already running; opening browser immediately."
+    Start-Process "http://127.0.0.1:3000"
     exit 0
 }
 
@@ -134,13 +147,12 @@ try {
     Write-LaunchLog "$modeLabel initiated."
 
     if ($AutoBoot) {
-        # Battery-aware boot pacing: let Windows desktop & GPU/Wi-Fi settle before loading LLM
         $onAC = $true
         try {
             Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
             $onAC = ([System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -eq 'Online')
         } catch {}
-        $bootDelay = if ($onAC) { 6 } else { 15 }
+        $bootDelay = if ($onAC) { 5 } else { 12 }
         Write-LaunchLog "AutoBoot pacing: waiting ${bootDelay}s (onAC=$onAC)..."
         Start-Sleep -Seconds $bootDelay
     } else {
@@ -150,7 +162,7 @@ try {
         )
     }
 
-    # 1. Start Open WebUI (port 3000) from local open-webui.exe
+    # STAGE 1: Start Open WebUI (3000) and Jarvis API (8095) FIRST with full SSD bandwidth
     if (-not (Test-PortOpen 3000)) {
         $openWebuiExe = Join-Path $env:USERPROFILE ".local\bin\open-webui.exe"
         if (-not (Test-Path $openWebuiExe)) {
@@ -158,7 +170,7 @@ try {
             if ($cmd) { $openWebuiExe = $cmd.Source }
         }
         if (Test-Path $openWebuiExe) {
-            Write-LaunchLog "Launching local open-webui.exe on 3000..."
+            Write-LaunchLog "Stage 1: Launching open-webui.exe on 3000..."
             Start-Process $openWebuiExe -WindowStyle Hidden `
                 -WorkingDirectory $webuiDir `
                 -ArgumentList @("serve", "--host", "127.0.0.1", "--port", "3000") `
@@ -166,7 +178,7 @@ try {
                 -RedirectStandardError (Join-Path $logDir "open_webui.err.log")
         } else {
             $uvxCmd = Get-Command uvx -ErrorAction SilentlyContinue
-            Write-LaunchLog "open-webui.exe missing; falling back to uvx on 3000..."
+            Write-LaunchLog "Stage 1: Launching uvx open-webui on 3000..."
             Start-Process $uvxCmd.Source -WindowStyle Hidden `
                 -WorkingDirectory $webuiDir `
                 -ArgumentList @("--python", "3.12", "open-webui", "serve", "--host", "127.0.0.1", "--port", "3000") `
@@ -175,9 +187,8 @@ try {
         }
     }
 
-    # 2. Start jarvis_api.py (port 8095)
     if (-not (Test-PortOpen 8095)) {
-        Write-LaunchLog "Launching jarvis_api.py on 8095..."
+        Write-LaunchLog "Stage 1: Launching jarvis_api.py on 8095..."
         Start-Process $pythonExe -WindowStyle Hidden `
             -WorkingDirectory $jarvisDir `
             -ArgumentList @("-u", (Join-Path $jarvisDir "jarvis_api.py")) `
@@ -185,46 +196,29 @@ try {
             -RedirectStandardError (Join-Path $logDir "jarvis_api.err.log")
     }
 
-    # 3. Start Neo4j GraphRAG database silently in parallel (port 7687, non-blocking)
-    Start-Neo4jIfNeeded
-
-    # 4. Stagger llama (port 8080) by 3s to prevent SSD/CPU contention during Python imports
-    if (-not (Test-PortOpen 8080) -and (Test-Path $llamaScript)) {
-        Start-Sleep -Seconds 3
-        $hasCmd = (Get-Content $llamaScript | Where-Object { $_ -and $_ -notmatch "^\s*#" }).Count -gt 0
-        if ($hasCmd) {
-            Write-LaunchLog "Launching llama on 8080..."
-            Start-Process powershell.exe -WindowStyle Hidden `
-                -WorkingDirectory $jarvisDir `
-                -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $llamaScript) `
-                -RedirectStandardOutput (Join-Path $logDir "llama.out.log") `
-                -RedirectStandardError (Join-Path $logDir "llama.err.log")
-        }
-    }
-
-    # Wait up to 180 seconds for Open WebUI (3000) and Jarvis API (8095)
-    $ready = $false
+    # Wait up to 90s for Stage 1 (WebUI + API) without SSD contention from llama/Neo4j
+    $stage1Ready = $false
     for ($i = 0; $i -lt 90; $i++) {
         if ((Test-PortOpen 3000) -and (Test-PortOpen 8095)) {
-            $ready = $true
+            $stage1Ready = $true
             break
         }
         Start-Sleep -Seconds 1
     }
 
-    $elapsed = [math]::Round($sw.Elapsed.TotalSeconds, 1)
-    if ($ready) {
-        $p7687 = Test-PortOpen 7687
-        Write-LaunchLog "Ready in ${elapsed}s ($modeLabel, Neo4j 7687=$p7687)."
+    $s1Elapsed = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    if ($stage1Ready) {
+        Write-LaunchLog "Stage 1 ready in ${s1Elapsed}s ($modeLabel); opening browser."
         Start-Process "http://127.0.0.1:3000"
     } else {
         $p3000 = Test-PortOpen 3000
         $p8095 = Test-PortOpen 8095
-        Write-LaunchLog "TIMEOUT after ${elapsed}s ($modeLabel): 3000=$p3000, 8095=$p8095"
-        if (-not $AutoBoot) {
-            $wshell.Popup("Jarvis timed out after ${elapsed}s:`n- Open WebUI (3000): $p3000`n- Jarvis API (8095): $p8095`n`nCheck logs in $logDir", 10, "Jarvis Startup Issue", 48) | Out-Null
-        }
+        Write-LaunchLog "Stage 1 partial/timeout after ${s1Elapsed}s ($modeLabel): 3000=$p3000, 8095=$p8095"
     }
+
+    # STAGE 2: Now launch MiniCPM-o (8080) and Neo4j (7687) cleanly without starving UI startup
+    Start-LlamaIfNeeded
+    Start-Neo4jIfNeeded
 } finally {
     $mutex.ReleaseMutex()
     $mutex.Dispose()

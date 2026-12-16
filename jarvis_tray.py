@@ -76,6 +76,30 @@ def _pick_icon_and_title(st: dict[str, bool]) -> tuple[Image.Image, str]:
     return ICON_RED, "Jarvis Offline (Right-click to start)"
 
 
+def restart_open_webui() -> None:
+    log_watchdog("Restarting Open WebUI on port 3000...")
+    webui_dir = os.path.join(os.path.expanduser("~"), ".open-webui")
+    webui_exe = os.path.join(os.path.expanduser("~"), ".local", "bin", "open-webui.exe")
+    os.makedirs(webui_dir, exist_ok=True)
+    ps_cmd = (
+        "$env:DATA_DIR = '" + webui_dir + "'; "
+        "$env:ENABLE_OLLAMA_API = 'false'; "
+        "$env:ENABLE_VERSION_UPDATE_CHECK = 'false'; "
+        "$env:RAG_EMBEDDING_MODEL_AUTO_UPDATE = 'false'; "
+        "Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue | "
+        "ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }; "
+        "Start-Sleep -Milliseconds 600; "
+        f"Start-Process '{webui_exe}' -WindowStyle Hidden -WorkingDirectory '{webui_dir}' "
+        "-ArgumentList @('serve', '--host', '127.0.0.1', '--port', '3000') "
+        f"-RedirectStandardOutput '{os.path.join(LOG_DIR, 'open_webui.out.log')}' "
+        f"-RedirectStandardError '{os.path.join(LOG_DIR, 'open_webui.err.log')}'"
+    )
+    subprocess.Popen(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
 def restart_jarvis_api() -> None:
     log_watchdog("Restarting jarvis_api.py on port 8095...")
     ps_cmd = (
@@ -150,6 +174,7 @@ def build_menu() -> pystray.Menu:
         yield pystray.MenuItem("Open Jarvis Chat (WebUI)", open_webui, default=True)
         yield pystray.MenuItem("Launch Hologram HUD", open_hologram)
         yield pystray.Menu.SEPARATOR
+        yield pystray.MenuItem("Restart Open WebUI (:3000)", lambda icon, item: restart_open_webui())
         yield pystray.MenuItem("Restart Jarvis API (:8095)", lambda icon, item: restart_jarvis_api())
         yield pystray.MenuItem("Start / Recover All Services", lambda icon, item: start_all_services(auto_boot=True))
         yield pystray.MenuItem("Open Logs Folder", open_logs)
@@ -166,6 +191,7 @@ def build_menu() -> pystray.Menu:
 def _monitor_loop(icon: pystray.Icon, stop_evt: threading.Event) -> None:
     boot_ts = time.time()
     last_api_restart = 0.0
+    last_webui_restart = 0.0
     while not stop_evt.is_set():
         st = get_status()
         img, title = _pick_icon_and_title(st)
@@ -178,6 +204,10 @@ def _monitor_loop(icon: pystray.Icon, stop_evt: threading.Event) -> None:
             last_api_restart = now
             log_watchdog("Detected port 8095 down; triggering automatic recovery.")
             restart_jarvis_api()
+        if (now - boot_ts) > 65 and not st["webui"] and (now - last_webui_restart) > 45:
+            last_webui_restart = now
+            log_watchdog("Detected port 3000 down; triggering automatic recovery.")
+            restart_open_webui()
 
         stop_evt.wait(10.0)
 
