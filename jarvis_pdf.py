@@ -31,12 +31,12 @@ _MAX_CACHE_DOCS = 6
 _WIN_PDF_PATH_RE = re.compile(r"([a-zA-Z]:\\[^\n\"'<>|]+?\.pdf)(?=\s|$|[\"'])", re.IGNORECASE)
 
 _STOPWORDS = {
-    "a", "an", "and", "are", "as", "at", "be", "about", "by", "can", "could", "describe",
-    "do", "does", "explain", "file", "find", "for", "from", "give", "how", "i", "in",
-    "inside", "is", "it", "its", "latest", "last", "me", "my", "of", "on", "open",
-    "page", "pages", "pdf", "pdfs", "please", "read", "recent", "say", "says", "search",
-    "show", "summarize", "summary", "tell", "that", "the", "this", "to", "what", "whats",
-    "which", "who", "with", "would", "you",
+    "a", "all", "an", "and", "are", "as", "at", "be", "about", "by", "can", "could", "describe",
+    "do", "does", "downloaded", "downloads", "explain", "fetch", "file", "files", "find", "for",
+    "from", "get", "give", "have", "how", "i", "in", "inside", "is", "it", "its", "latest", "last",
+    "list", "me", "my", "of", "on", "open", "page", "pages", "pdf", "pdfs", "please", "pull",
+    "read", "recent", "say", "says", "search", "show", "summarize", "summary", "tell", "that",
+    "the", "this", "to", "up", "what", "whats", "which", "who", "with", "would", "you",
 }
 
 _PDF_EXCLUDE_RE = re.compile(
@@ -139,15 +139,17 @@ def answer_uploaded_context(user_text: str, doc_context: str) -> str:
 
 
 def _pdf_info(path: str, score: float = 0.85) -> dict | None:
+    full = os.path.normpath(path)
+    if not os.path.isfile(full):
+        return None
     try:
-        if not os.path.isfile(path) or not path.lower().endswith(".pdf"):
+        st = os.stat(full)
+        if st.st_size <= 0:
             return None
-        st = os.stat(path)
-        p = Path(path)
         return {
-            "name": p.name,
-            "path": str(p),
-            "parent": str(p.parent),
+            "name": os.path.basename(full),
+            "path": full,
+            "parent": os.path.dirname(full),
             "size_bytes": st.st_size,
             "size_str": _human_size(st.st_size),
             "mtime": st.st_mtime,
@@ -197,7 +199,7 @@ def _score_pdf_name(name: str, raw_target: str, tokens: list[str]) -> float:
     return score
 
 
-def find_pdf_candidates(query: str, latest_only: bool = False, limit: int = 5) -> list[dict]:
+def find_pdf_candidates(query: str, latest_only: bool = False, limit: int = 5, folder_filter: str = "") -> list[dict]:
     m_path = _WIN_PDF_PATH_RE.search(query or "")
     if m_path:
         info = _pdf_info(m_path.group(1).strip(), score=1.0)
@@ -212,18 +214,21 @@ def find_pdf_candidates(query: str, latest_only: bool = False, limit: int = 5) -
         tokens.extend(extra_short[:2])
 
     home = Path.home()
-    scan_dirs = [
-        home / "Desktop",
-        home / "Downloads",
-        home / "Documents",
-        home / "OneDrive" / "Documents",
-        home / "OneDrive" / "Desktop",
-    ]
+    ff_low = (folder_filter or "").strip().lower()
+    if ff_low == "downloads":
+        scan_dirs = [home / "Downloads", home / "OneDrive" / "Downloads"]
+    else:
+        scan_dirs = [
+            home / "Desktop",
+            home / "Downloads",
+            home / "Documents",
+            home / "OneDrive" / "Documents",
+            home / "OneDrive" / "Desktop",
+        ]
 
     found: list[dict] = []
     seen = set()
 
-    # 1. Instant live scan of common user folders
     for d in scan_dirs:
         if not d.exists() or not d.is_dir():
             continue
@@ -248,25 +253,30 @@ def find_pdf_candidates(query: str, latest_only: bool = False, limit: int = 5) -
         except OSError:
             continue
 
-    # 2. Direct single SQLite query against file_index.db
     sql_tokens = [t for t in tokens if len(t) >= 2]
-    if os.path.exists(INDEX_DB) and (sql_tokens or not found):
+    if os.path.exists(INDEX_DB) and (sql_tokens or ff_low or not found):
         rows = []
         try:
             with sqlite3.connect(INDEX_DB, timeout=2.0) as conn:
+                folder_clause = " AND full_path LIKE ?" if ff_low else ""
+                folder_param = [f"%\\{ff_low}\\%"] if ff_low else []
                 if sql_tokens:
                     strict_sql = (
                         "SELECT name, parent, full_path, size_bytes, mtime FROM files "
-                        "WHERE ext_lower = '.pdf' AND "
+                        "WHERE ext_lower = '.pdf' AND size_bytes > 0"
+                        + folder_clause
+                        + " AND "
                         + " AND ".join("name_lower LIKE ?" for _ in sql_tokens[:5])
                         + " ORDER BY mtime DESC LIMIT 30"
                     )
-                    strict_params = [f"%{t}%" for t in sql_tokens[:5]]
+                    strict_params = folder_param + [f"%{t}%" for t in sql_tokens[:5]]
                     rows = conn.execute(strict_sql, strict_params).fetchall()
                     if not rows and len(sql_tokens) > 1:
                         or_sql = (
                             "SELECT name, parent, full_path, size_bytes, mtime FROM files "
-                            "WHERE ext_lower = '.pdf' AND ("
+                            "WHERE ext_lower = '.pdf' AND size_bytes > 0"
+                            + folder_clause
+                            + " AND ("
                             + " OR ".join("name_lower LIKE ?" for _ in sql_tokens[:5])
                             + ") ORDER BY mtime DESC LIMIT 40"
                         )
@@ -274,14 +284,26 @@ def find_pdf_candidates(query: str, latest_only: bool = False, limit: int = 5) -
                 else:
                     rows = conn.execute(
                         "SELECT name, parent, full_path, size_bytes, mtime FROM files "
-                        "WHERE ext_lower = '.pdf' ORDER BY mtime DESC LIMIT 15"
+                        "WHERE ext_lower = '.pdf' AND size_bytes > 0"
+                        + folder_clause
+                        + " ORDER BY mtime DESC LIMIT 20",
+                        folder_param,
                     ).fetchall()
         except sqlite3.Error:
             rows = []
 
         for name, parent, full_path, size_bytes, mtime in rows:
+            if not size_bytes or size_bytes <= 0:
+                continue
             k = full_path.lower()
+            if ff_low and f"\\{ff_low}\\" not in k:
+                continue
             if k in seen or not os.path.isfile(full_path):
+                continue
+            try:
+                if os.path.getsize(full_path) <= 0:
+                    continue
+            except OSError:
                 continue
             score = _score_pdf_name(name, cleaned, tokens)
             if tokens and score <= 0.0:
@@ -299,6 +321,9 @@ def find_pdf_candidates(query: str, latest_only: bool = False, limit: int = 5) -
                     "score": score,
                 }
             )
+
+    if tokens:
+        found = [x for x in found if x["score"] > 0.0]
 
     if latest_only or not tokens:
         found.sort(key=lambda x: x["mtime"], reverse=True)
@@ -329,7 +354,7 @@ def _extract_pages(path: str) -> list[str]:
     return pages
 
 
-def _render_pages_for_vision(path: str, page_nums_1based: list[int], dpi: int = 150) -> list[str]:
+def _render_pages_for_vision(path: str, page_nums_1based: list[int], dpi: int = 110) -> list[str]:
     urls: list[str] = []
     with fitz.open(path) as doc:
         total = len(doc)
@@ -509,58 +534,74 @@ def handle_pdf_request(text: str, last_files: list[dict] | None = None) -> str:
         ACTIVE_PDF = None
         return "Cleared active PDF context."
 
-    # Detect user intent: open only, open + explain, or read/explain/Q&A
     wants_open = bool(re.search(r"\bopen\b", low))
     wants_explain = bool(
         re.search(
             r"\b(read|explain|summarize|summary|what(?:'s|s|\s+is)\s+in|inside|tell\s+me|describe|"
-            r"solve|answer|find|search|topic|topics|question|questions|page|pages|chapter|section|about)\b",
+            r"solve|answer|topic|topics|question|questions|page|pages|chapter|section|about)\b",
+            low,
+        )
+    )
+    has_deep_read_verb = bool(
+        re.search(
+            r"\b(read|explain|summarize|summary|what(?:'s|s|\s+is)\s+in|inside|tell\s+me\s+about|"
+            r"describe|solve|answer|topics?|questions?|pages?|chapters?|sections?)\b",
             low,
         )
     )
     wants_latest = bool(re.search(r"\b(latest|newest|last|recent|most\s+recent)\s+pdf\b", low))
-    wants_list_only = bool(re.search(r"\b(list|show)\s+(?:my\s+)?(?:recent\s+|latest\s+)?pdfs\b", low))
+    has_pick_index = bool(re.search(r"\b(?:pdf|file)\s*#?\d{1,2}\b", low))
 
-    if wants_list_only:
-        cands = find_pdf_candidates("", latest_only=True, limit=8)
+    wants_list_or_search = (
+        not has_deep_read_verb
+        and not wants_open
+        and not has_pick_index
+        and not wants_latest
+        and bool(re.search(r"\b(list|show|find|search|pull\s+up|get|fetch|which|what|all|downloaded)\b", low))
+    )
+
+    if wants_list_or_search:
+        wants_downloads_only = bool(re.search(r"\b(downloaded|in\s+downloads?|from\s+downloads?)\b", low))
+        topic_hint = _extract_pdf_target_hint(raw)
+        ff = "downloads" if wants_downloads_only else ""
+        cands = find_pdf_candidates(topic_hint, latest_only=(not bool(topic_hint)), limit=10, folder_filter=ff)
         LAST_PDF_CANDIDATES = cands
         if not cands:
-            return "No PDF files found on your PC."
-        lines = ["**Recent PDFs on Your PC**"]
+            scope = " in your Downloads folder" if wants_downloads_only else ""
+            label = f" matching `{topic_hint}`" if topic_hint else ""
+            return f"No PDF files found{scope}{label}."
+        if wants_downloads_only and not topic_hint:
+            heading = "**Downloaded PDFs (Downloads Folder)**"
+        elif topic_hint:
+            heading = f"**Matching PDFs for `{topic_hint}`**"
+        else:
+            heading = "**Recent PDFs on Your PC**"
+        lines = [heading]
         for i, c in enumerate(cands, 1):
-            lines.append(f"{i}. `{c['name']}` ? {c['size_str']} | `{c['parent']}` _({c['mod_str']})_")
+            lines.append(f"{i}. `{c['name']}` - {c['size_str']} | `{c['parent']}` _({c['mod_str']})_")
         lines.append("\nSay **`read pdf 1`** or **`open pdf 1`** to work with one.")
         return "\n".join(lines)
 
-    # Resolve target PDF
     target: dict | None = None
     alt_candidates: list[dict] = []
 
-    # 1. Explicit candidate index ("read pdf 2", "open pdf 3")
     m_pick = re.search(r"\b(?:pdf|file)\s*#?(\d{1,2})\b", low)
     if m_pick and LAST_PDF_CANDIDATES:
         idx = int(m_pick.group(1)) - 1
         if 0 <= idx < len(LAST_PDF_CANDIDATES):
             target = LAST_PDF_CANDIDATES[idx]
 
-    # 2. Explicit reference to LAST_FILES from PC file search
     if not target and m_pick and last_files:
         idx = int(m_pick.group(1)) - 1
         if 0 <= idx < len(last_files) and last_files[idx].get("path", "").lower().endswith(".pdf"):
             target = _pdf_info(last_files[idx]["path"], score=1.0)
 
-    # 3. Use ACTIVE_PDF if user didn't name a different PDF
     explicit_hint = _extract_pdf_target_hint(raw)
-    hint_tokens = [
-        t for t in re.split(r"[^a-z0-9]+", re.sub(r"\.pdf\b", "", explicit_hint.lower()))
-        if len(t) >= 2 and t not in _STOPWORDS
-    ]
     explicit_pronoun = bool(re.search(r"\b(this\s+pdf|that\s+pdf|the\s+pdf|inside\s+it|in\s+it|open\s+it|read\s+it|explain\s+it|summarize\s+it)\b", low))
 
     if not target and _has_active_pdf() and (explicit_pronoun or (not wants_latest and not re.search(r"\.pdf\b", low) and not re.search(r"\bpdf\b", low))):
         target = ACTIVE_PDF
 
-    # 4. Search local folders + file_index.db
     if not target:
         cands = find_pdf_candidates(explicit_hint if not wants_latest else "", latest_only=wants_latest, limit=5)
         if cands:
@@ -575,7 +616,6 @@ def handle_pdf_request(text: str, last_files: list[dict] | None = None) -> str:
                 "Try **`list my pdfs`** to see recent PDFs, or paste the exact filename."
             )
 
-    # Set active PDF for follow-ups
     ACTIVE_PDF = dict(target)
     ACTIVE_PDF["ts"] = time.time()
 
