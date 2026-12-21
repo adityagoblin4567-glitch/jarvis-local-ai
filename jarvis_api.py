@@ -7,7 +7,9 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from urllib.parse import parse_qs, urlparse
 import jarvis_brain
+import jarvis_hud_api
 import jarvis_pdf
 
 HOST = "127.0.0.1"
@@ -164,6 +166,8 @@ def _run_jarvis(messages: list[dict]) -> str:
 
 class JarvisAPIHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
+        if args and any(p in str(args[0]) for p in ("/hud/telemetry", "/hud/gesture")):
+            return
         print(f"[JarvisAPI] {self.address_string()} - {fmt % args}")
 
     def _send_cors_headers(self):
@@ -187,6 +191,9 @@ class JarvisAPIHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?", 1)[0].rstrip("/")
+        if path == "/hud" or path.startswith("/hud/"):
+            jarvis_hud_api.handle_get(self, path)
+            return
         if path in ("", "/health"):
             self._send_json(200, {"status": "ok", "model": MODEL_ID})
             return
@@ -206,10 +213,85 @@ class JarvisAPIHandler(BaseHTTPRequestHandler):
                 },
             )
             return
+        if path == "/hud":
+            html_bytes = jarvis_hud_api.get_hud_html()
+            if html_bytes is None:
+                self._send_json(404, {"error": "hud/jarvis_hud.html not found"})
+                return
+            self.send_response(200)
+            self._send_cors_headers()
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(html_bytes)))
+            self.end_headers()
+            self.wfile.write(html_bytes)
+            return
+        if path == "/hud/telemetry":
+            self._send_json(200, jarvis_hud_api.get_telemetry())
+            return
+        if path == "/hud/graph":
+            qs = parse_qs(urlparse(self.path).query)
+            topic = (qs.get("topic") or [""])[0]
+            try:
+                limit = int((qs.get("limit") or ["60"])[0])
+            except ValueError:
+                limit = 60
+            self._send_json(200, jarvis_hud_api.get_graph_payload(topic=topic, limit=limit))
+            return
+        if path == "/hud/date":
+            qs = parse_qs(urlparse(self.path).query)
+            date_str = (qs.get("date") or [""])[0]
+            q = (qs.get("q") or [""])[0]
+            self._send_json(200, jarvis_hud_api.get_activity_by_date(date_str=date_str, query=q))
+            return
+        if path == "/hud/user":
+            qs = parse_qs(urlparse(self.path).query)
+            q = (qs.get("q") or [""])[0]
+            entity = (qs.get("entity") or [""])[0]
+            self._send_json(200, jarvis_hud_api.get_user_overview(query=q, entity=entity))
+            return
+        if path == "/hud/gesture":
+            qs = parse_qs(urlparse(self.path).query)
+            try:
+                since = int((qs.get("since") or ["0"])[0])
+            except ValueError:
+                since = 0
+            self._send_json(200, jarvis_hud_api.get_gestures(since=since))
+            return
         self._send_json(404, {"error": f"Not found: {path}"})
 
     def do_POST(self):
         path = self.path.split("?", 1)[0].rstrip("/")
+        if path.startswith("/hud/"):
+            jarvis_hud_api.handle_post(self, path, brain_lock=BRAIN_LOCK)
+            return
+        if path == "/hud/open":
+            length = int(self.headers.get("Content-Length", 0))
+            raw_body = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw_body.decode("utf-8"))
+                res = jarvis_hud_api.open_local_file(
+                    str(payload.get("path") or ""),
+                    reveal=bool(payload.get("reveal", False)),
+                )
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+                return
+            self._send_json(200 if res.get("ok") else 400, res)
+            return
+        if path == "/hud/gesture":
+            length = int(self.headers.get("Content-Length", 0))
+            raw_body = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw_body.decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Expected JSON object")
+            except Exception as e:
+                self._send_json(400, {"error": f"Invalid JSON: {e}"})
+                return
+            seq = jarvis_hud_api.push_gesture(payload)
+            self._send_json(200, {"ok": True, "seq": seq})
+            return
         if path not in ("/v1/chat/completions", "/chat/completions"):
             self._send_json(404, {"error": f"Not found: {path}"})
             return

@@ -1,0 +1,1893 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>JARVIS // HOLOGRAM WORKSPACE</title>
+  <style>
+    :root {
+      --cyan: #38f3ff;
+      --cyan-dim: rgba(56, 243, 255, 0.28);
+      --teal: #14b8a6;
+      --amber: #f59e0b;
+      --green: #6ee7b7;
+      --red: #f87171;
+      --bg: #020810;
+      --panel: rgba(5, 22, 36, 0.70);
+      --drawer-bg: rgba(4, 16, 29, 0.94);
+    }
+    * { box-sizing: border-box; user-select: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      overflow: hidden; background: radial-gradient(circle at 50% 45%, #072033 0%, var(--bg) 70%);
+      color: var(--cyan); font-family: "Consolas", "Cascadia Mono", monospace;
+    }
+    canvas { display: block; width: 100%; height: 100%; cursor: grab; }
+    canvas.locked { cursor: not-allowed; }
+    canvas.node-hover { cursor: pointer; }
+    canvas:active { cursor: grabbing; }
+
+    .grid-vignette {
+      pointer-events: none; position: fixed; inset: 0;
+      background-image:
+        linear-gradient(rgba(56,243,255,0.03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(56,243,255,0.03) 1px, transparent 1px);
+      background-size: 40px 40px;
+      box-shadow: inset 0 0 120px rgba(0, 0, 0, 0.85);
+    }
+
+    .topbar {
+      position: fixed; top: 14px; left: 18px; right: 18px;
+      display: flex; justify-content: space-between; align-items: center;
+      pointer-events: none; z-index: 20;
+    }
+    .brand {
+      letter-spacing: 0.26em; font-size: 13px; font-weight: 700;
+      text-shadow: 0 0 10px rgba(56,243,255,0.7);
+    }
+    .badge {
+      font-size: 11px; padding: 4px 10px; border: 1px solid var(--cyan-dim);
+      background: var(--panel); border-radius: 3px; letter-spacing: 0.12em;
+    }
+    .badge.locked { color: var(--amber); border-color: rgba(245,158,11,0.55); }
+    .badge.live { color: var(--green); border-color: rgba(110,231,183,0.45); }
+    .badge.warn { color: var(--amber); border-color: rgba(245,158,11,0.45); }
+
+    .side-panel {
+      position: fixed; top: 58px; width: 228px; padding: 11px 13px;
+      background: var(--panel); border: 1px solid var(--cyan-dim);
+      backdrop-filter: blur(6px); font-size: 11px; line-height: 1.48;
+      pointer-events: none; z-index: 12; transition: opacity 0.18s;
+    }
+    .side-left { left: 18px; }
+    .side-right { right: 18px; }
+    .side-right.hidden { opacity: 0; }
+    .side-title {
+      font-size: 10px; letter-spacing: 0.2em; color: #7ceeff;
+      border-bottom: 1px solid var(--cyan-dim); padding-bottom: 4px; margin: 0 0 7px;
+    }
+    .sub-title {
+      font-size: 10px; letter-spacing: 0.16em; color: rgba(124,238,255,0.72);
+      border-top: 1px solid rgba(56,243,255,0.16); padding-top: 6px; margin: 8px 0 4px;
+    }
+    .row { display: flex; justify-content: space-between; gap: 8px; margin: 2px 0; }
+    .val-ok { color: var(--green); }
+    .val-warn { color: var(--amber); }
+    .val-off { color: var(--red); }
+    .bar { height: 4px; background: rgba(56,243,255,0.12); margin: 3px 0 7px; overflow: hidden; }
+    .bar > i { display: block; height: 100%; background: var(--cyan); box-shadow: 0 0 8px var(--cyan); }
+
+    /* Right Slide-Out Drawers (Module Picker OR Side Chat Workspace) */
+    .drawer {
+      position: fixed; top: 56px; right: 18px; bottom: 110px;
+      width: 440px; max-width: calc(100vw - 36px);
+      background: var(--drawer-bg); border: 1px solid var(--cyan);
+      box-shadow: 0 0 28px rgba(56,243,255,0.22); backdrop-filter: blur(10px);
+      z-index: 35; display: none; flex-direction: column; border-radius: 4px;
+      transition: width 0.2s ease;
+    }
+    .drawer.open { display: flex; }
+    .drawer.wide { width: min(660px, calc(100vw - 280px)); }
+    .drawer-head {
+      padding: 10px 12px; border-bottom: 1px solid var(--cyan-dim);
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    }
+    .drawer-title { font-size: 12px; font-weight: 700; letter-spacing: 0.15em; color: #aef9ff; }
+    .head-actions { display: flex; gap: 6px; align-items: center; }
+
+    .drawer-search {
+      padding: 8px 12px; border-bottom: 1px solid rgba(56,243,255,0.16);
+      display: flex; gap: 6px;
+    }
+    .drawer-search input {
+      flex: 1; background: rgba(2,12,24,0.85); color: #e0fcff;
+      border: 1px solid var(--cyan-dim); padding: 6px 9px;
+      font: 11px "Consolas", monospace; border-radius: 3px; outline: none; user-select: text;
+    }
+    .drawer-search input:focus { border-color: var(--cyan); }
+
+    .drawer-body {
+      flex: 1; overflow-y: auto; padding: 11px 13px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .drawer-body::-webkit-scrollbar { width: 6px; }
+    .drawer-body::-webkit-scrollbar-thumb { background: rgba(56,243,255,0.34); border-radius: 3px; }
+
+    /* Cards for PDFs / Modules */
+    .card {
+      background: rgba(7, 29, 46, 0.72); border: 1px solid rgba(56,243,255,0.22);
+      border-radius: 3px; padding: 8px 10px; cursor: pointer; transition: 0.12s;
+    }
+    .card:hover { border-color: var(--cyan); background: rgba(11, 41, 64, 0.88); }
+    .card.selected {
+      border-color: var(--green); background: rgba(16, 56, 62, 0.88);
+      box-shadow: 0 0 14px rgba(110,231,183,0.28);
+    }
+    .card-meta {
+      display: flex; justify-content: space-between; font-size: 10px;
+      color: rgba(124,238,255,0.72); margin-bottom: 3px; gap: 8px;
+    }
+    .card-tag { color: var(--green); font-weight: 700; }
+    .card-title { font-size: 12px; color: #e0fcff; word-break: break-word; user-select: text; }
+    .card-sub { font-size: 10px; color: rgba(186,230,253,0.68); margin-top: 3px; word-break: break-all; }
+    .card-actions { display: flex; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
+
+    /* Side Chat Messages (Formatted Long-Form Reading) */
+    .msg {
+      border-radius: 4px; padding: 10px 12px; font-size: 12.5px; line-height: 1.56;
+      border: 1px solid rgba(56,243,255,0.22); user-select: text;
+    }
+    .msg.user {
+      background: rgba(10, 44, 68, 0.78); border-color: rgba(56,243,255,0.42);
+      align-self: flex-end; max-width: 92%;
+    }
+    .msg.assistant {
+      background: rgba(5, 22, 37, 0.92); border-color: rgba(110,231,183,0.42);
+      color: #e6fbff; width: 100%;
+    }
+    .msg-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      font-size: 10px; letter-spacing: 0.13em; color: #7ceeff;
+      margin-bottom: 6px; padding-bottom: 4px; border-bottom: 1px solid rgba(56,243,255,0.16);
+      user-select: none;
+    }
+    .msg.assistant .msg-head { color: var(--green); }
+    .msg-body { user-select: text; }
+    .msg-body * { user-select: text; }
+    .md-block { white-space: pre-wrap; word-break: break-word; }
+    .md-h1 { font-size: 14px; font-weight: 700; color: #aef9ff; margin: 8px 0 4px; }
+    .md-h2 { font-size: 13px; font-weight: 700; color: #7ceeff; margin: 7px 0 3px; }
+    .md-h3 { font-size: 12.5px; font-weight: 700; color: var(--green); margin: 6px 0 2px; }
+    .inline-code {
+      background: rgba(56,243,255,0.14); color: #bef8ff;
+      padding: 1px 5px; border-radius: 3px; font-size: 11.5px;
+    }
+    .code-wrap {
+      margin: 8px 0; border: 1px solid rgba(56,243,255,0.3);
+      border-radius: 3px; background: rgba(1, 9, 18, 0.92); overflow: hidden;
+    }
+    .code-head {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 4px 8px; background: rgba(56,243,255,0.1);
+      font-size: 10px; color: #9beeff; user-select: none;
+    }
+    .code-wrap pre {
+      margin: 0; padding: 9px 10px; overflow-x: auto;
+      font-size: 11.5px; line-height: 1.45; color: #d8f8ff;
+    }
+    .msg-foot {
+      display: flex; gap: 6px; margin-top: 8px; padding-top: 6px;
+      border-top: 1px solid rgba(56,243,255,0.14); user-select: none;
+    }
+
+    /* Compact Quick Banner for Short Answers */
+    .quick-banner {
+      position: fixed; left: 50%; transform: translateX(-50%); bottom: 136px;
+      width: min(650px, calc(100vw - 36px));
+      background: rgba(4, 18, 32, 0.92); border: 1px solid var(--cyan);
+      box-shadow: 0 0 22px rgba(56,243,255,0.24); border-radius: 4px;
+      padding: 9px 12px; z-index: 33; display: none; flex-direction: column; gap: 6px;
+    }
+    .quick-banner.open { display: flex; }
+    .quick-banner-head {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 10px; letter-spacing: 0.14em; color: var(--green);
+    }
+    .quick-banner-text {
+      font-size: 12.5px; line-height: 1.5; color: #e6fbff; white-space: pre-wrap; user-select: text;
+    }
+
+    .active-pdf-bar {
+      position: fixed; left: 50%; transform: translateX(-50%); bottom: 96px;
+      width: min(690px, calc(100vw - 36px));
+      background: rgba(7, 36, 46, 0.94); border: 1px solid var(--green);
+      box-shadow: 0 0 14px rgba(110,231,183,0.22); border-radius: 3px;
+      padding: 6px 10px; display: none; align-items: center; justify-content: space-between;
+      gap: 8px; z-index: 32; font-size: 11px;
+    }
+    .active-pdf-bar.show { display: flex; }
+    .active-pdf-name { color: var(--green); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .quick-acts { display: flex; gap: 5px; flex-shrink: 0; }
+
+    .cmd-wrap {
+      position: fixed; left: 50%; transform: translateX(-50%); bottom: 52px;
+      width: min(690px, calc(100vw - 36px)); display: flex; gap: 7px; z-index: 30;
+    }
+    .cmd-wrap input {
+      flex: 1; background: rgba(4, 18, 32, 0.88); color: #e6fbff;
+      border: 1px solid var(--cyan-dim); padding: 9px 12px;
+      font: 12px "Consolas", monospace; border-radius: 3px; outline: none; user-select: text;
+    }
+    .cmd-wrap input:focus { border-color: var(--cyan); box-shadow: 0 0 12px rgba(56,243,255,0.3); }
+
+    .mini-btn {
+      font: 10px "Consolas", monospace; padding: 3px 8px;
+      background: rgba(56,243,255,0.12); color: var(--cyan);
+      border: 1px solid var(--cyan-dim); border-radius: 2px; cursor: pointer;
+    }
+    .mini-btn:hover { background: rgba(56,243,255,0.28); border-color: var(--cyan); color: #fff; }
+    .mini-btn.primary { border-color: rgba(110,231,183,0.65); color: var(--green); }
+    .mini-btn.primary:hover { background: rgba(110,231,183,0.22); color: #fff; }
+    .empty-msg { font-size: 11px; color: rgba(165,243,252,0.65); text-align: center; padding: 26px 12px; }
+
+    .tooltip {
+      position: fixed; pointer-events: none; z-index: 40;
+      padding: 6px 10px; font-size: 11px; border-radius: 3px;
+      background: rgba(3, 15, 28, 0.92); border: 1px solid var(--cyan);
+      box-shadow: 0 0 12px rgba(56,243,255,0.28); display: none;
+    }
+
+    .dock {
+      position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
+      display: flex; gap: 7px; z-index: 25; flex-wrap: nowrap;
+    }
+    button {
+      background: var(--panel); color: var(--cyan);
+      border: 1px solid var(--cyan-dim); padding: 7px 11px;
+      font: 11px "Consolas", monospace; letter-spacing: 0.11em;
+      cursor: pointer; border-radius: 3px; transition: 0.15s; white-space: nowrap;
+    }
+    button:hover { background: rgba(56,243,255,0.18); border-color: var(--cyan); }
+    button.active {
+      background: rgba(56,243,255,0.24); border-color: var(--cyan);
+      box-shadow: 0 0 12px rgba(56,243,255,0.35);
+    }
+    button.warn { color: var(--amber); border-color: rgba(245,158,11,0.65); }
+
+    .cam-pip {
+      position: fixed; left: 18px; bottom: 56px; width: 184px;
+      background: rgba(4, 16, 29, 0.88); border: 1px solid var(--cyan);
+      box-shadow: 0 0 18px rgba(56,243,255,0.24); border-radius: 4px;
+      overflow: hidden; z-index: 34; display: none; flex-direction: column;
+    }
+    .cam-pip.show { display: flex; }
+    .cam-pip canvas { width: 184px; height: 138px; display: block; cursor: default; }
+    .cam-pip-bar {
+      padding: 4px 8px; font-size: 10px; letter-spacing: 0.12em;
+      border-top: 1px solid var(--cyan-dim); color: var(--green);
+      display: flex; justify-content: space-between;
+    }
+
+    .air-cursor {
+      position: fixed; left: 0; top: 0; width: 46px; height: 46px;
+      margin-left: -23px; margin-top: -23px; pointer-events: none; z-index: 60;
+      display: none; align-items: center; justify-content: center;
+      filter: drop-shadow(0 0 8px rgba(56,243,255,0.85));
+    }
+    .air-cursor.show { display: flex; }
+    .air-cursor.clicking { transform: scale(0.82); transition: transform 0.08s; }
+    .air-cursor svg { width: 46px; height: 46px; transform: rotate(-90deg); }
+    .air-cursor-dot {
+      position: absolute; width: 7px; height: 7px; border-radius: 50%;
+      background: #38f3ff; box-shadow: 0 0 10px #38f3ff;
+    }
+    .air-cursor.locked-target .air-cursor-dot { background: #6ee7b7; box-shadow: 0 0 12px #6ee7b7; }
+    .air-cursor-lbl {
+      position: absolute; top: 46px; left: 50%; transform: translateX(-50%);
+      font: 10px "Consolas", monospace; letter-spacing: 0.1em; white-space: nowrap;
+      padding: 2px 6px; border-radius: 2px;
+      background: rgba(3, 15, 28, 0.92); border: 1px solid #6ee7b7; color: #6ee7b7;
+      display: none;
+    }
+    .air-cursor.locked-target .air-cursor-lbl { display: block; }
+  </style>
+</head>
+<body>
+  <canvas id="hud"></canvas>
+  <div class="grid-vignette"></div>
+
+  <div class="topbar">
+    <div class="brand">J.A.R.V.I.S // HOLOGRAM WORKSPACE</div>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <div id="modeBadge" class="badge">PANEL: CORE</div>
+      <div id="lockBadge" class="badge">GESTURE: UNLOCKED</div>
+      <div id="dataBadge" class="badge warn">CONNECTING...</div>
+    </div>
+  </div>
+
+  <div class="side-panel side-left">
+    <div class="side-title">SYSTEM TELEMETRY</div>
+    <div class="row"><span>RAM USED</span><span id="ramTxt">-- / -- GB</span></div>
+    <div class="bar"><i id="ramBar" style="width:0%"></i></div>
+    <div class="row"><span>CPU LOAD</span><span id="cpuTxt">--%</span></div>
+    <div class="bar"><i id="cpuBar" style="width:0%"></i></div>
+    <div class="row"><span>LLAMA :8080</span><span id="llamaTxt">CHECKING</span></div>
+    <div class="row"><span>JARVIS API</span><span id="apiTxt">CHECKING</span></div>
+    <div class="row"><span>NEO4J GRAPH</span><span id="neoTxt">CHECKING</span></div>
+    <div class="sub-title">STACK FOOTPRINT</div>
+    <div id="procList"></div>
+  </div>
+
+  <div id="rightPanel" class="side-panel side-right">
+    <div class="side-title">WORKSPACE CONTROLS</div>
+    <div class="row"><span>VOICE LEVEL</span><span id="voiceTxt">0%</span></div>
+    <div class="bar"><i id="voiceBar" style="width:0%"></i></div>
+    <div class="row"><span>ZOOM</span><span id="zoomTxt">1.00x</span></div>
+    <div class="row"><span>INDEXED PDFs</span><span id="pdfCountTxt">--</span></div>
+    <div class="row"><span>SAVED NOTES</span><span id="noteCountTxt">--</span></div>
+    <div class="row"><span>HAND LINK</span><span id="handTxt">OFFLINE (STAGE 3)</span></div>
+    <div class="sub-title">INTERACTIVE HUD</div>
+    <div class="row"><span>CLICK PDFs</span><span>PICK &amp; SOLVE</span></div>
+    <div class="row"><span>LONG OUTPUT</span><span>AUTO SIDE CHAT</span></div>
+    <div class="row"><span>PRESS / or C</span><span>ASK / CHAT</span></div>
+  </div>
+
+  <!-- Module / PDF Picker Drawer -->
+  <div id="drawer" class="drawer">
+    <div class="drawer-head">
+      <div id="drawerTitle" class="drawer-title">PDFs</div>
+      <button id="btnDrawerClose" class="mini-btn">CLOSE (ESC)</button>
+    </div>
+    <div class="drawer-search">
+      <input id="drawerSearch" type="text" placeholder="Search PDFs by filename or folder..." />
+      <button id="btnDrawerFind" class="mini-btn">FIND</button>
+    </div>
+    <div id="drawerBody" class="drawer-body"></div>
+  </div>
+
+  <!-- Auto-Opening Side Chat & Solution Reading Panel -->
+  <div id="chatDrawer" class="drawer">
+    <div class="drawer-head">
+      <div id="chatTitle" class="drawer-title">JARVIS // WRITTEN OUTPUT</div>
+      <div class="head-actions">
+        <button id="btnChatWide" class="mini-btn">WIDE</button>
+        <button id="btnChatClear" class="mini-btn">CLEAR</button>
+        <button id="btnChatClose" class="mini-btn">HIDE (ESC)</button>
+      </div>
+    </div>
+    <div id="chatBody" class="drawer-body">
+      <div class="empty-msg">Ask Jarvis to solve a problem, explain a concept, or work on a PDF.<br>Long or formatted answers automatically open here for easy reading.</div>
+    </div>
+  </div>
+
+  <!-- Compact HUD Banner for Short Answers -->
+  <div id="quickBanner" class="quick-banner">
+    <div class="quick-banner-head">
+      <span id="quickBannerTitle">JARVIS</span>
+      <div style="display:flex;gap:6px;">
+        <button id="btnQuickToChat" class="mini-btn primary">OPEN CHAT</button>
+        <button id="btnQuickClose" class="mini-btn">HIDE</button>
+      </div>
+    </div>
+    <div id="quickBannerText" class="quick-banner-text"></div>
+  </div>
+
+  <!-- Active Selected PDF Strip -->
+  <div id="activePdfBar" class="active-pdf-bar">
+    <div id="activePdfName" class="active-pdf-name">PDF: --</div>
+    <div class="quick-acts">
+      <button id="btnQuickSum" class="mini-btn primary">SUMMARIZE</button>
+      <button id="btnQuickSolve" class="mini-btn primary">SOLVE Q&amp;A</button>
+      <button id="btnQuickKeys" class="mini-btn">KEY POINTS</button>
+      <button id="btnQuickOpen" class="mini-btn">OPEN</button>
+      <button id="btnClearPdf" class="mini-btn">✕</button>
+    </div>
+  </div>
+
+  <!-- Always-Ready Jarvis Command Bar -->
+  <div class="cmd-wrap">
+    <input id="cmdInput" type="text" placeholder="Ask Jarvis anything, solve a problem, or click PDFs in the hologram... (/ to focus)" />
+    <button id="btnSend">ASK</button>
+  </div>
+
+  <div id="camPip" class="cam-pip">
+    <video id="camVideo" autoplay playsinline muted style="display:none;"></video>
+    <canvas id="camCanvas" width="320" height="240"></canvas>
+    <div class="cam-pip-bar"><span id="camGestureTxt">TRACKING...</span><span>CAM</span></div>
+  </div>
+
+  <div id="airCursor" class="air-cursor">
+    <svg viewBox="0 0 46 46">
+      <circle cx="23" cy="23" r="18" fill="none" stroke="rgba(56,243,255,0.3)" stroke-width="2"></circle>
+      <circle id="airRing" cx="23" cy="23" r="18" fill="none" stroke="#6ee7b7" stroke-width="3"
+              stroke-dasharray="113.1" stroke-dashoffset="113.1" stroke-linecap="round"></circle>
+    </svg>
+    <div class="air-cursor-dot"></div>
+    <div id="airCursorLbl" class="air-cursor-lbl"></div>
+  </div>
+
+  <div id="tooltip" class="tooltip"></div>
+
+  <div class="dock">
+    <button id="btnCore" class="active">1 CORE</button>
+    <button id="btnTelemetry">2 TELEMETRY</button>
+    <button id="btnGraph">3 GRAPH</button>
+    <button id="btnChatToggle">CHAT (C)</button>
+    <button id="btnSpeak">SPEAK: OFF</button>
+    <button id="btnVoice">MIC: OFF</button>
+    <button id="btnHands">HANDS: OFF</button>
+    <button id="btnLock">LOCK (L)</button>
+  </div>
+
+  <script>
+    const API_BASE = location.protocol.startsWith('http') ? location.origin : 'http://127.0.0.1:8095';
+    const canvas = document.getElementById('hud');
+    const ctx = canvas.getContext('2d');
+    const panels = ['CORE', 'TELEMETRY', 'GRAPH'];
+
+    const MODULE_NODES = [
+      { id: 0, key: 'jarvis',   label: 'JARVIS',   x:   0, y:   0, z:   0, r: 6.0, color: '56,243,255',  hint: 'Focus prompt / open chat' },
+      { id: 1, key: 'pdfs',     label: 'PDFs',     x: 138, y: -42, z:  58, r: 5.6, color: '110,231,183', hint: 'Click to list & select PDFs' },
+      { id: 2, key: 'openui',   label: 'OPENUI',   x:-132, y: -34, z:  52, r: 4.5, color: '125,211,252', hint: 'Open WebUI (:3000)' },
+      { id: 3, key: 'llama',    label: 'LLAMA',    x: -88, y:  92, z: -48, r: 4.5, color: '167,139,250', hint: 'Local model status' },
+      { id: 4, key: 'neo4j',    label: 'NEO4J',    x:  94, y:  88, z: -64, r: 4.6, color: '94,234,212',  hint: 'Switch to 3D Knowledge Graph' },
+      { id: 5, key: 'wispr',    label: 'WISPR',    x:   6, y:-112, z: -56, r: 4.1, color: '56,243,255',  hint: 'Dictation status' },
+      { id: 6, key: 'chats',    label: 'CHATS',    x:  44, y:  34, z: 136, r: 4.6, color: '56,243,255',  hint: 'Browse past Jarvis chats' },
+      { id: 7, key: 'notes',    label: 'NOTES',    x: 162, y:  34, z: -20, r: 4.4, color: '251,191,36',  hint: 'Browse saved memories & notes' },
+      { id: 8, key: 'files',    label: 'FILES',    x:-154, y:  48, z:  18, r: 4.4, color: '125,211,252', hint: 'Browse all indexed PC files' },
+      { id: 9, key: 'contacts', label: 'CONTACTS', x: -58, y:-114, z:  54, r: 4.0, color: '94,234,212',  hint: 'Browse saved contacts' },
+    ];
+    const MODULE_EDGES = [
+      [0,1],[0,2],[0,3],[0,4],[0,5],[0,6],[0,7],[0,8],[0,9],
+      [1,7],[1,8],[2,3],[2,6],[4,7],[4,9],[5,6]
+    ];
+
+    const KIND_COLORS = {
+      person: '56,243,255', course: '94,234,212', project: '125,211,252',
+      event: '251,191,36', date: '251,191,36', tool: '167,139,250',
+      item: '110,231,183', place: '110,231,183', concept: '56,243,255'
+    };
+
+    const state = {
+      panel: 'CORE',
+      locked: false,
+      thinking: false,
+      speakEnabled: false,
+      rotX: -0.22,
+      rotY: 0.35,
+      velX: 0,
+      velY: 0.002,
+      zoom: 1.0,
+      voiceMode: 'off',
+      voiceLevel: 0,
+      ramUsedGB: 0,
+      ramTotalGB: 15.7,
+      ramPct: 0,
+      cpuPct: 0,
+      llamaOnline: false,
+      llamaSleeping: null,
+      apiOnline: false,
+      neo4jOnline: false,
+      procs: {},
+      counts: { pdfs: 0, files: 0, notes: 0, chats: 0, contacts: 0 },
+      handOnline: false,
+      lastGestureSeq: 0,
+      graphNodes: [],
+      graphEdges: [],
+      lastGraphFetch: 0,
+      drawerOpen: false,
+      drawerModule: 'pdfs',
+      drawerItems: [],
+      chatOpen: false,
+      chatWide: false,
+      chatMessages: [], // { role, text, meta, ts }
+      selectedPdf: null,
+    };
+
+    const spherePts = [];
+    for (let i = 0; i < 150; i++) {
+      const phi = Math.acos(1 - 2 * (i + 0.5) / 150);
+      const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+      spherePts.push({ x: Math.sin(phi) * Math.cos(theta), y: Math.cos(phi), z: Math.sin(phi) * Math.sin(theta) });
+    }
+
+    const ripples = [];
+    let w = 0, h = 0, cx = 0, cy = 0, dpr = 1;
+    let audioCtx = null, analyser = null, freqData = null, micStream = null;
+    let dragActive = false, downX = 0, downY = 0, lastX = 0, lastY = 0, mouseX = -999, mouseY = -999, tick = 0;
+    let hoveredIdx = -1, lastProjected = [];
+    let telemetryInFlight = false, graphInFlight = false, gestureInFlight = false, gestureTimer = null;
+
+    function esc(s) {
+      return String(s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+    }
+
+    function nowTimeStr() {
+      return new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+    }
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      w = window.innerWidth; h = window.innerHeight;
+      if (!cx) cx = w * 0.5;
+      cy = h * 0.5;
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    function project(x, y, z) {
+      const cosY = Math.cos(state.rotY), sinY = Math.sin(state.rotY);
+      const cosX = Math.cos(state.rotX), sinX = Math.sin(state.rotX);
+      const x1 = x * cosY - z * sinY;
+      const z1 = x * sinY + z * cosY;
+      const y2 = y * cosX - z1 * sinX;
+      const z2 = y * sinX + z1 * cosX;
+      const dist = 540 / state.zoom;
+      const depth = dist + z2;
+      if (depth < 40) return null;
+      const s = 500 / depth;
+      return { x: cx + x1 * s, y: cy + y2 * s, z: z2, s };
+    }
+
+    function drawRing(radius, tiltX, tiltZ, spin, color, lw, arcRatio = 1) {
+      ctx.beginPath();
+      const steps = 64, cX = Math.cos(tiltX), sX = Math.sin(tiltX), cZ = Math.cos(tiltZ), sZ = Math.sin(tiltZ);
+      let started = false;
+      for (let i = 0; i <= Math.floor(steps * arcRatio); i++) {
+        const a = spin + (i / steps) * Math.PI * 2;
+        const x0 = radius * Math.cos(a), z0 = radius * Math.sin(a);
+        const y1 = -z0 * sX, z1 = z0 * cX;
+        const x2 = x0 * cZ - y1 * sZ, y2 = x0 * sZ + y1 * cZ;
+        const p = project(x2, y2, z1);
+        if (!p) continue;
+        if (!started) { ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y);
+      }
+      ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.stroke();
+    }
+
+    function setSpan(id, text, cls) {
+      const el = document.getElementById(id);
+      el.textContent = text;
+      el.className = cls || '';
+    }
+
+    function renderProcList() {
+      const host = document.getElementById('procList');
+      const items = [['llama','LLAMA',true],['open_webui','OPEN-UI',true],['jarvis_api','API',true],['neo4j','NEO4J',false],['wispr','WISPR',false]];
+      host.innerHTML = items.map(([k, label, dup]) => {
+        const info = state.procs[k];
+        if (!info) return `<div class="row"><span>${label}</span><span>--</span></div>`;
+        const mult = (dup && info.count > 1) ? ` <span class="val-warn">(${info.count}x)</span>` : '';
+        return `<div class="row"><span>${label}${mult}</span><span>${info.mb > 0 ? info.mb.toFixed(0)+' MB' : 'OFF'}</span></div>`;
+      }).join('');
+    }
+
+    function syncSelectedPdfBar() {
+      const bar = document.getElementById('activePdfBar');
+      const cmd = document.getElementById('cmdInput');
+      if (state.selectedPdf) {
+        bar.classList.add('show');
+        document.getElementById('activePdfName').textContent = `SELECTED PDF: ${state.selectedPdf.name}`;
+        cmd.placeholder = `Ask Jarvis what to do with "${state.selectedPdf.name}"... (Enter to run)`;
+      } else {
+        bar.classList.remove('show');
+        cmd.placeholder = 'Ask Jarvis anything, solve a problem, or click PDFs in the hologram... (/ to focus)';
+      }
+    }
+
+    function syncUI() {
+      const anyRight = state.drawerOpen || state.chatOpen;
+      document.getElementById('rightPanel').classList.toggle('hidden', anyRight);
+      document.getElementById('btnChatToggle').classList.toggle('active', state.chatOpen);
+      document.getElementById('btnChatToggle').textContent = state.chatMessages.length
+        ? `CHAT (${state.chatMessages.length})` : 'CHAT (C)';
+      document.getElementById('btnSpeak').classList.toggle('active', state.speakEnabled);
+      document.getElementById('btnSpeak').textContent = state.speakEnabled ? 'SPEAK: ON' : 'SPEAK: OFF';
+
+      document.getElementById('modeBadge').textContent = `PANEL: ${state.panel}`;
+      const lb = document.getElementById('lockBadge');
+      lb.textContent = `GESTURE: ${state.locked ? 'LOCKED' : 'UNLOCKED'}`;
+      lb.classList.toggle('locked', state.locked);
+      canvas.classList.toggle('locked', state.locked);
+      document.getElementById('btnLock').classList.toggle('warn', state.locked);
+      document.getElementById('btnLock').textContent = state.locked ? 'UNLOCK (L)' : 'LOCK (L)';
+
+      const db = document.getElementById('dataBadge');
+      if (state.thinking) { db.textContent = 'JARVIS WORKING...'; db.className = 'badge warn'; }
+      else if (state.wsOnline && state.apiOnline) { db.textContent = 'BRIDGE: WS LIVE'; db.className = 'badge live'; }
+      else if (state.apiOnline) { db.textContent = 'JARVIS LIVE'; db.className = 'badge live'; }
+      else if (state.wsOnline) { db.textContent = 'WS LIVE ? API OFF'; db.className = 'badge warn'; }
+      else { db.textContent = 'API OFFLINE'; db.className = 'badge warn'; }
+
+      document.getElementById('btnCore').classList.toggle('active', state.panel === 'CORE');
+      document.getElementById('btnTelemetry').classList.toggle('active', state.panel === 'TELEMETRY');
+      document.getElementById('btnGraph').classList.toggle('active', state.panel === 'GRAPH');
+
+      document.getElementById('ramTxt').textContent = `${state.ramUsedGB.toFixed(2)} / ${state.ramTotalGB.toFixed(2)} GB`;
+      document.getElementById('ramBar').style.width = `${Math.min(100, state.ramPct)}%`;
+      document.getElementById('cpuTxt').textContent = `${state.cpuPct.toFixed(0)}%`;
+      document.getElementById('cpuBar').style.width = `${Math.min(100, state.cpuPct)}%`;
+
+      if (!state.llamaOnline) setSpan('llamaTxt', 'OFFLINE', 'val-off');
+      else if (state.llamaSleeping === true) setSpan('llamaTxt', 'SLEEPING', 'val-ok');
+      else if (state.llamaSleeping === false) setSpan('llamaTxt', 'ACTIVE', 'val-warn');
+      else setSpan('llamaTxt', 'ONLINE', 'val-ok');
+
+      setSpan('apiTxt', state.apiOnline ? 'ONLINE' : 'OFFLINE', state.apiOnline ? 'val-ok' : 'val-off');
+      setSpan('neoTxt', state.neo4jOnline ? 'CONNECTED' : 'OFFLINE', state.neo4jOnline ? 'val-ok' : 'val-warn');
+      setSpan('handTxt', state.handOnline ? 'ONLINE (LIVE)' : 'OFFLINE (STAGE 3)', state.handOnline ? 'val-ok' : '');
+
+      document.getElementById('pdfCountTxt').textContent = state.counts.pdfs ?? '--';
+      document.getElementById('noteCountTxt').textContent = state.counts.notes ?? '--';
+      document.getElementById('zoomTxt').textContent = `${state.zoom.toFixed(2)}x`;
+      renderProcList();
+      syncSelectedPdfBar();
+    }
+
+    /* ---------------- Smart Auto-Opening Side Chat & Formatter ---------------- */
+    function needsReadingPanel(text) {
+      if (!text) return false;
+      const lines = text.split('\n').length;
+      return text.length > 220 || lines >= 4 || /```|^#{1,4}\s|^\s*[-*•]\s|^\s*\d+\.\s|\+-{2,}|\\\[|\$\$/m.test(text);
+    }
+
+    function formatInlineBlock(seg) {
+      if (!seg) return '';
+      let s = esc(seg);
+      s = s.replace(/^###\s+(.+)$/gm, '<div class="md-h3">$1</div>');
+      s = s.replace(/^##\s+(.+)$/gm, '<div class="md-h2">$1</div>');
+      s = s.replace(/^#\s+(.+)$/gm, '<div class="md-h1">$1</div>');
+      s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      s = s.replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>');
+      return `<div class="md-block">${s}</div>`;
+    }
+
+    function formatMarkdown(raw) {
+      const text = String(raw || '');
+      const fenceRe = /```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g;
+      let out = '';
+      let last = 0;
+      let m;
+      while ((m = fenceRe.exec(text)) !== null) {
+        out += formatInlineBlock(text.slice(last, m.index));
+        const lang = esc(m[1] || 'code');
+        const code = esc(m[2].replace(/\n$/, ''));
+        out += `<div class="code-wrap"><div class="code-head"><span>${lang}</span><button class="mini-btn" data-copy-code="1">COPY CODE</button></div><pre><code>${code}</code></pre></div>`;
+        last = fenceRe.lastIndex;
+      }
+      out += formatInlineBlock(text.slice(last));
+      return out;
+    }
+
+    function speakReply(text, openedSidePanel) {
+      if (!state.speakEnabled || !('speechSynthesis' in window)) return;
+      try {
+        window.speechSynthesis.cancel();
+        const spoken = openedSidePanel
+          ? 'I have written the full solution in the side panel for you.'
+          : String(text || '').replace(/[`*#_]/g, '').slice(0, 260);
+        const u = new SpeechSynthesisUtterance(spoken);
+        u.rate = 1.04;
+        window.speechSynthesis.speak(u);
+      } catch (e) {}
+    }
+
+    function openChatDrawer() {
+      state.drawerOpen = false;
+      document.getElementById('drawer').classList.remove('open');
+      document.getElementById('quickBanner').classList.remove('open');
+      state.chatOpen = true;
+      document.getElementById('chatDrawer').classList.add('open');
+      renderChatMessages();
+      syncUI();
+    }
+
+    function closeChatDrawer() {
+      state.chatOpen = false;
+      document.getElementById('chatDrawer').classList.remove('open');
+      syncUI();
+    }
+
+    function showQuickBanner(text, heading = 'JARVIS') {
+      document.getElementById('quickBannerTitle').textContent = heading;
+      document.getElementById('quickBannerText').textContent = text;
+      document.getElementById('quickBanner').classList.add('open');
+    }
+
+    function hideQuickBanner() {
+      document.getElementById('quickBanner').classList.remove('open');
+    }
+
+    function downloadText(filename, content) {
+      const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function renderChatMessages(scrollToLatest = true) {
+      const host = document.getElementById('chatBody');
+      if (!state.chatMessages.length) {
+        host.innerHTML = '<div class="empty-msg">Ask Jarvis to solve a problem, explain a concept, or work on a PDF.<br>Long or formatted answers automatically open here for easy reading.</div>';
+        return;
+      }
+
+      host.innerHTML = state.chatMessages.map((m, idx) => {
+        const who = m.role === 'user' ? 'YOU' : (m.meta || 'JARVIS');
+        const bodyHtml = m.role === 'assistant' ? formatMarkdown(m.text) : `<div class="md-block">${esc(m.text)}</div>`;
+        const foot = m.role === 'assistant'
+          ? `<div class="msg-foot">
+               <button class="mini-btn" data-copy-msg="${idx}">COPY</button>
+               <button class="mini-btn" data-save-msg="${idx}">SAVE .MD</button>
+               <button class="mini-btn" data-speak-msg="${idx}">READ ALOUD</button>
+             </div>`
+          : '';
+        return `<div class="msg ${m.role}" data-msg-idx="${idx}">
+          <div class="msg-head"><span>${esc(who)}</span><span>${esc(m.ts || '')}</span></div>
+          <div class="msg-body">${bodyHtml}</div>
+          ${foot}
+        </div>`;
+      }).join('');
+
+      host.querySelectorAll('button[data-copy-msg]').forEach(btn => {
+        btn.onclick = () => {
+          const item = state.chatMessages[Number(btn.dataset.copyMsg)];
+          if (item) { navigator.clipboard?.writeText(item.text); btn.textContent = 'COPIED ✓'; setTimeout(() => btn.textContent = 'COPY', 1200); }
+        };
+      });
+      host.querySelectorAll('button[data-save-msg]').forEach(btn => {
+        btn.onclick = () => {
+          const item = state.chatMessages[Number(btn.dataset.saveMsg)];
+          if (item) downloadText(`jarvis_solution_${Date.now()}.md`, item.text);
+        };
+      });
+      host.querySelectorAll('button[data-speak-msg]').forEach(btn => {
+        btn.onclick = () => {
+          const item = state.chatMessages[Number(btn.dataset.speakMsg)];
+          if (item && 'speechSynthesis' in window) {
+            window.speechSynthesis.cancel();
+            const u = new SpeechSynthesisUtterance(item.text.replace(/[`*#_]/g, '').slice(0, 1500));
+            window.speechSynthesis.speak(u);
+          }
+        };
+      });
+      host.querySelectorAll('button[data-copy-code]').forEach(btn => {
+        btn.onclick = () => {
+          const pre = btn.closest('.code-wrap')?.querySelector('code');
+          if (pre) { navigator.clipboard?.writeText(pre.textContent || ''); btn.textContent = 'COPIED ✓'; setTimeout(() => btn.textContent = 'COPY CODE', 1200); }
+        };
+      });
+
+      if (scrollToLatest) {
+        const lastEl = host.lastElementChild;
+        if (lastEl) lastEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+
+    function appendAssistantResponse(replyText, meta, forcePanel = false) {
+      const longFormatted = forcePanel || needsReadingPanel(replyText);
+      state.chatMessages.push({ role: 'assistant', text: replyText, meta: meta || 'JARVIS', ts: nowTimeStr() });
+
+      if (longFormatted || state.chatOpen) {
+        openChatDrawer();
+        speakReply(replyText, true);
+      } else {
+        showQuickBanner(replyText, meta || 'JARVIS');
+        speakReply(replyText, false);
+      }
+      ripples.push({ r: 95, alpha: 0.95 });
+      syncUI();
+    }
+
+    /* ---------------- Hologram Node Clicks & Module Drawer ---------------- */
+    function handleModuleNodeClick(node) {
+      ripples.push({ r: 95, alpha: 0.85 });
+      const key = node.key;
+      if (key === 'pdfs' || key === 'files' || key === 'notes' || key === 'chats' || key === 'contacts') {
+        openModuleDrawer(key);
+      } else if (key === 'neo4j') {
+        setPanel('GRAPH');
+        fetchGraph();
+      } else if (key === 'openui') {
+        window.open('[http://127.0.0.1:3000](http://127.0.0.1:3000)', '_blank');
+      } else if (key === 'llama') {
+        const status = !state.llamaOnline ? 'OFFLINE' : (state.llamaSleeping ? 'SLEEPING (RAM freed, wakes on first prompt)' : 'ACTIVE in RAM');
+        showQuickBanner(`Local AI Engine (:8080)\nStatus: ${status} • Memory: ${(state.procs.llama?.mb || 0).toFixed(0)} MB`, 'LLAMA ENGINE');
+      } else if (key === 'wispr') {
+        const mb = (state.procs.wispr?.mb || 0).toFixed(0);
+        showQuickBanner(`Wispr Flow Dictation: ${mb > 0 ? 'RUNNING (' + mb + ' MB)' : 'NOT DETECTED'}`, 'WISPR FLOW');
+      } else {
+        document.getElementById('cmdInput').focus();
+      }
+    }
+
+    function openModuleDrawer(moduleKey) {
+      state.chatOpen = false;
+      document.getElementById('chatDrawer').classList.remove('open');
+      state.drawerOpen = true;
+      state.drawerModule = moduleKey;
+      document.getElementById('drawer').classList.add('open');
+      const search = document.getElementById('drawerSearch');
+      search.value = '';
+      search.placeholder = moduleKey === 'pdfs'
+        ? 'Search your PDFs by filename or folder...'
+        : `Search ${moduleKey}...`;
+      document.getElementById('drawerTitle').textContent = moduleKey.toUpperCase();
+      syncUI();
+      loadModuleItems();
+    }
+
+    function closeModuleDrawer() {
+      state.drawerOpen = false;
+      document.getElementById('drawer').classList.remove('open');
+      syncUI();
+    }
+
+    async function loadModuleItems() {
+      const body = document.getElementById('drawerBody');
+      body.innerHTML = '<div class="empty-msg">Scanning Jarvis index...</div>';
+      const q = document.getElementById('drawerSearch').value.trim();
+      const url = state.drawerModule === 'pdfs'
+        ? `${API_BASE}/hud/pdfs?limit=80&q=${encodeURIComponent(q)}`
+        : `${API_BASE}/hud/module?name=${encodeURIComponent(state.drawerModule)}&limit=60&q=${encodeURIComponent(q)}`;
+
+      try {
+        const res = await fetch(url, { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        state.drawerItems = data.items || [];
+        document.getElementById('drawerTitle').textContent = `${(data.module || state.drawerModule).toUpperCase()} (${state.drawerItems.length})`;
+        renderDrawerItems();
+      } catch (e) {
+        body.innerHTML = `<div class="empty-msg">Could not load ${esc(state.drawerModule)} (${esc(e.message)}).</div>`;
+      }
+    }
+
+    function selectPdf(item) {
+      state.selectedPdf = { name: item.name || item.title, path: item.path, parent: item.parent || '', size: item.size || '' };
+      ripples.push({ r: 95, alpha: 0.9 });
+      syncSelectedPdfBar();
+      renderDrawerItems();
+      document.getElementById('cmdInput').focus();
+    }
+
+    function renderDrawerItems() {
+      const body = document.getElementById('drawerBody');
+      const list = state.drawerItems || [];
+      if (!list.length) { body.innerHTML = '<div class="empty-msg">No matching items found.</div>'; return; }
+
+      body.innerHTML = list.map((item, idx) => {
+        const isPdf = item.type === 'pdf';
+        const isSel = isPdf && state.selectedPdf && state.selectedPdf.path === item.path;
+        const metaRight = item.size ? `${esc(item.size)} • ${esc(item.time_str)}` : esc(item.time_str);
+        const subText = item.parent ? item.parent : (item.text !== item.title ? item.text : '');
+        const actions = isPdf
+          ? `<button class="mini-btn primary" data-act="select" data-idx="${idx}">${isSel ? 'SELECTED ✓' : 'SELECT FOR JARVIS'}</button>
+             <button class="mini-btn" data-act="sum" data-idx="${idx}">SUMMARIZE</button>
+             <button class="mini-btn" data-act="open" data-idx="${idx}">OPEN</button>
+             <button class="mini-btn" data-act="reveal" data-idx="${idx}">FOLDER</button>`
+          : (item.path
+            ? `<button class="mini-btn" data-act="open" data-idx="${idx}">OPEN</button>
+               <button class="mini-btn" data-act="reveal" data-idx="${idx}">FOLDER</button>
+               <button class="mini-btn primary" data-act="ask" data-idx="${idx}">ASK JARVIS</button>`
+            : `<button class="mini-btn primary" data-act="ask" data-idx="${idx}">ASK JARVIS</button>`);
+
+        return `<div class="card ${isSel ? 'selected' : ''}" data-idx="${idx}">
+          <div class="card-meta"><span class="card-tag">${esc(item.source)}</span><span>${metaRight}</span></div>
+          <div class="card-title">${esc(item.title)}</div>
+          ${subText ? `<div class="card-sub">${esc(subText)}</div>` : ''}
+          <div class="card-actions">${actions}</div>
+        </div>`;
+      }).join('');
+
+      body.querySelectorAll('.card[data-idx]').forEach(card => {
+        card.addEventListener('click', (e) => {
+          if (e.target.closest('button')) return;
+          const item = list[Number(card.dataset.idx)];
+          if (!item) return;
+          if (item.type === 'pdf') selectPdf(item);
+          else {
+            const cmd = document.getElementById('cmdInput');
+            cmd.value = item.type === 'chat' ? item.text : `Tell me about: ${item.title}`;
+            cmd.focus();
+          }
+        });
+      });
+
+      body.querySelectorAll('button[data-act]').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const item = list[Number(btn.dataset.idx)];
+          if (!item) return;
+          const act = btn.dataset.act;
+          if (act === 'select') selectPdf(item);
+          else if (act === 'sum') { selectPdf(item); await runPdfPrompt('Give a clear structured summary of this PDF with all key points.'); }
+          else if (act === 'open' || act === 'reveal') await openLocalPath(item.path, act === 'reveal');
+          else if (act === 'ask') {
+            const cmd = document.getElementById('cmdInput');
+            cmd.value = item.path ? `Help me with "${item.title}" (${item.path})` : (item.type === 'chat' ? item.text : `Tell me more about: ${item.title} - ${item.text}`);
+            cmd.focus();
+          }
+        });
+      });
+    }
+
+    async function openLocalPath(path, reveal = false) {
+      try {
+        const res = await fetch(`${API_BASE}/hud/open`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path, reveal })
+        });
+        const d = await res.json();
+        showQuickBanner(d.ok ? `[${d.action.toUpperCase()}] ${d.path}` : `[OPEN FAILED] ${d.error}`, 'LOCAL FILE');
+      } catch (e) {
+        showQuickBanner(`Failed to open file: ${e.message}`, 'ERROR');
+      }
+    }
+
+    /* ---------------- Connected Jarvis & Selected-PDF Execution ---------------- */
+    async function runPdfPrompt(promptText) {
+      if (!state.selectedPdf || state.thinking) return;
+      const pdf = state.selectedPdf;
+      state.thinking = true;
+      state.chatMessages.push({ role: 'user', text: `[PDF: ${pdf.name}]\n${promptText}`, ts: nowTimeStr() });
+      openChatDrawer();
+      showQuickBanner(`Reading "${pdf.name}" with Jarvis... (waking llama :8080 takes ~8-12s if asleep)`, 'JARVIS WORKING');
+      syncUI();
+
+      try {
+        const res = await fetch(`${API_BASE}/hud/ask_pdf`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: pdf.path, prompt: promptText })
+        });
+        const data = await res.json();
+        hideQuickBanner();
+        if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        appendAssistantResponse(data.reply, `JARVIS // ${pdf.name} (${data.chars_read} chars)`, true);
+        fetchTelemetry();
+      } catch (e) {
+        hideQuickBanner();
+        appendAssistantResponse(`Could not process "${pdf.name}": ${e.message}`, 'PDF ERROR', true);
+      } finally {
+        state.thinking = false;
+        syncUI();
+      }
+    }
+
+    async function sendToJarvis() {
+      const inp = document.getElementById('cmdInput');
+      const text = inp.value.trim();
+      if (!text || state.thinking) return;
+      inp.value = '';
+
+      if (state.selectedPdf) { await runPdfPrompt(text); return; }
+
+      state.thinking = true;
+      state.chatMessages.push({ role: 'user', text, ts: nowTimeStr() });
+      if (state.chatOpen) renderChatMessages();
+      else showQuickBanner('Thinking... (if llama :8080 was sleeping, first reply takes ~8-12s)', 'JARVIS');
+      syncUI();
+
+      try {
+        const recent = state.chatMessages.slice(-8).map(m => ({ role: m.role, content: m.text }));
+        const res = await fetch(`${API_BASE}/v1/chat/completions`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: 'jarvis-local', stream: false, messages: recent })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        const reply = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '(No reply)';
+        hideQuickBanner();
+        appendAssistantResponse(reply, 'JARVIS', false);
+        fetchTelemetry();
+      } catch (e) {
+        hideQuickBanner();
+        showQuickBanner(`Could not reach Jarvis API (:8095): ${e.message}`, 'CONNECTION ERROR');
+      } finally {
+        state.thinking = false;
+        syncUI();
+      }
+    }
+
+    /* ---------------- Telemetry, Graph & Gesture Polling ---------------- */
+    async function fetchTelemetry() {
+      if (document.hidden || telemetryInFlight) return;
+      telemetryInFlight = true;
+      try {
+        const res = await fetch(`${API_BASE}/hud/telemetry`, { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const d = await res.json();
+        const wasHand = state.handOnline;
+        state.apiOnline = true;
+        state.ramUsedGB = d.ram_used_gb;
+        state.ramTotalGB = d.ram_total_gb;
+        state.ramPct = d.ram_percent;
+        state.cpuPct = d.cpu_percent;
+        state.llamaOnline = d.llama_online;
+        state.llamaSleeping = d.llama_sleeping;
+        state.neo4jOnline = d.neo4j_online;
+        state.procs = d.procs || {};
+        state.counts = d.counts || state.counts;
+        state.handOnline = !!d.hand_online || !!state.localHandsActive;
+        if (!wasHand && state.handOnline) { state.lastGestureSeq = d.gesture_seq || 0; startGesturePolling(); }
+        else if (wasHand && !state.handOnline) stopGesturePolling();
+      } catch (e) {
+        state.apiOnline = false; state.handOnline = false; stopGesturePolling();
+      } finally { telemetryInFlight = false; syncUI(); }
+    }
+
+    async function fetchGraph() {
+      if (document.hidden || graphInFlight) return;
+      graphInFlight = true;
+      try {
+        const res = await fetch(`${API_BASE}/hud/graph?limit=60`, { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const d = await res.json();
+        state.neo4jOnline = !!d.online;
+        state.lastGraphFetch = Date.now();
+        if (d.online && d.nodes.length > 0) { state.graphNodes = d.nodes; state.graphEdges = d.edges; }
+      } catch (e) {} finally { graphInFlight = false; syncUI(); }
+    }
+
+    function startGesturePolling() {
+      if (gestureTimer) return;
+      gestureTimer = setInterval(async () => {
+        if (document.hidden || gestureInFlight || !state.handOnline) return;
+        gestureInFlight = true;
+        try {
+          const res = await fetch(`${API_BASE}/hud/gesture?since=${state.lastGestureSeq}`, { cache: 'no-store' });
+          if (!res.ok) return;
+          const d = await res.json();
+          if (Array.isArray(d.events)) {
+            for (const ev of d.events) {
+              state.lastGestureSeq = Math.max(state.lastGestureSeq, ev.seq || 0);
+              window.jarvisHUD.applyGesture(ev);
+            }
+          }
+        } catch (e) {} finally { gestureInFlight = false; }
+      }, 110);
+    }
+    function stopGesturePolling() { if (gestureTimer) { clearInterval(gestureTimer); gestureTimer = null; } }
+
+    function setPanel(name) {
+      if (!panels.includes(name)) return;
+      state.panel = name;
+      if (name === 'GRAPH' && (Date.now() - state.lastGraphFetch) > 8000) fetchGraph();
+      syncUI();
+    }
+    function swipePanel(dir) { if (!state.locked) setPanel(panels[(panels.indexOf(state.panel) + dir + panels.length) % panels.length]); }
+    function toggleLock() { state.locked = !state.locked; state.lockedByHand = false; syncUI(); }
+
+    async function toggleVoice() {
+      const btn = document.getElementById('btnVoice');
+      if (state.voiceMode === 'off') {
+        try {
+          micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+          const src = audioCtx.createMediaStreamSource(micStream);
+          analyser = audioCtx.createAnalyser(); analyser.fftSize = 128; src.connect(analyser);
+          freqData = new Uint8Array(analyser.frequencyBinCount);
+          state.voiceMode = 'mic'; btn.textContent = 'MIC: LIVE'; btn.classList.add('active');
+        } catch (err) {
+          state.voiceMode = 'sim'; btn.textContent = 'MIC: SIM'; btn.classList.add('active');
+        }
+      } else if (state.voiceMode === 'mic') {
+        if (micStream) micStream.getTracks().forEach(t => t.stop());
+        if (audioCtx) audioCtx.close();
+        micStream = null; audioCtx = null; analyser = null;
+        state.voiceMode = 'sim'; btn.textContent = 'MIC: SIM'; btn.classList.add('active');
+      } else {
+        state.voiceMode = 'off'; state.voiceLevel = 0; btn.textContent = 'MIC: OFF'; btn.classList.remove('active');
+      }
+    }
+
+    function updateVoice() {
+      if (state.voiceMode === 'mic' && analyser && freqData) {
+        analyser.getByteFrequencyData(freqData);
+        let sum = 0; for (let i = 0; i < freqData.length; i++) sum += freqData[i];
+        state.voiceLevel = Math.min(1, (sum / (freqData.length * 255)) * 2.8);
+      } else if (state.voiceMode === 'sim') {
+        state.voiceLevel = Math.max(0.05, (0.5 + 0.5 * Math.sin(tick * 0.08) * Math.sin(tick * 0.023)) * 0.85);
+      } else if (state.thinking) {
+        state.voiceLevel = 0.45 + 0.35 * Math.abs(Math.sin(tick * 0.14));
+      } else {
+        state.voiceLevel *= 0.88;
+      }
+      if (state.voiceLevel > 0.22 && tick % Math.max(7, Math.round(22 - state.voiceLevel * 14)) === 0) {
+        ripples.push({ r: 95, alpha: 0.45 + state.voiceLevel * 0.45 });
+      }
+    }
+
+    function getActiveNodesAndEdges() {
+      if (state.panel === 'GRAPH' && state.graphNodes.length > 0) {
+        return { nodes: state.graphNodes, edges: state.graphEdges, isNeo: true };
+      }
+      return { nodes: MODULE_NODES, edges: MODULE_EDGES, isNeo: false };
+    }
+
+    function render() {
+      if (!document.hidden) {
+        tick++;
+        updateVoice();
+
+        // Smoothly glide the 3D hologram left when the Side Chat or PDF drawer opens
+        const rightOpen = state.drawerOpen || state.chatOpen;
+        const rightW = state.chatOpen && state.chatWide ? Math.min(660, w - 280) : 440;
+        const targetCx = rightOpen ? Math.max(255, (w - rightW) * 0.54) : w * 0.5;
+        cx += (targetCx - cx) * 0.12;
+
+        if (!dragActive) {
+          const baseSpin = state.thinking ? 0.013 : (state.airCursorActive ? 0.0 : (hoveredIdx !== -1 ? 0.00025 : 0.0018));
+          state.rotY += state.velY; state.rotX += state.velX;
+          state.velX *= 0.94; state.velY = state.velY * 0.94 + baseSpin * 0.06;
+        }
+
+        ctx.clearRect(0, 0, w, h);
+        const accent = state.locked ? '245,158,11' : (state.thinking ? '110,231,183' : '56,243,255');
+        const pulse = 1 + state.voiceLevel * 0.22 + Math.sin(tick * 0.03) * 0.02;
+
+        for (let i = ripples.length - 1; i >= 0; i--) {
+          const rp = ripples[i];
+          rp.r += 2.6 + state.voiceLevel * 2.5;
+          rp.alpha -= 0.012;
+          if (rp.alpha <= 0) { ripples.splice(i, 1); continue; }
+          ctx.beginPath(); ctx.arc(cx, cy, rp.r * state.zoom, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(${accent},${rp.alpha.toFixed(3)})`; ctx.lineWidth = 1.4; ctx.stroke();
+        }
+
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+
+        const grad = ctx.createRadialGradient(cx, cy, 8, cx, cy, 170 * state.zoom * pulse);
+        grad.addColorStop(0, `rgba(${accent},${0.22 + state.voiceLevel * 0.28})`);
+        grad.addColorStop(0.5, 'rgba(20,184,166,0.06)');
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(cx, cy, 175 * state.zoom * pulse, 0, Math.PI * 2); ctx.fill();
+
+        const ringAlpha = state.panel === 'GRAPH' ? 0.22 : 0.65;
+        drawRing(148 * pulse, 0.95, 0.35, tick * (state.thinking ? 0.022 : 0.007), `rgba(${accent},${ringAlpha})`, 1.4, 0.72);
+        drawRing(172, -0.75, 0.5, -tick * (state.thinking ? 0.016 : 0.005), `rgba(${accent},${ringAlpha * 0.75})`, 1.0, 0.58);
+        drawRing(196, 1.35, -0.25, tick * 0.0035, `rgba(20,184,166,${ringAlpha * 0.6})`, 1.1, 0.85);
+
+        const coreScale = state.panel === 'GRAPH' ? 0.50 : (state.panel === 'TELEMETRY' ? 0.80 : 0.92);
+        const rad = 100 * pulse * coreScale;
+        for (let i = 0; i < spherePts.length; i++) {
+          const sp = spherePts[i];
+          const p = project(sp.x * rad, sp.y * rad, sp.z * rad);
+          if (!p) continue;
+          const depthA = Math.max(0.12, Math.min(0.92, 0.52 - p.z / 260));
+          const sz = Math.max(1.0, p.s * (1.6 + state.voiceLevel * 1.4));
+          ctx.fillStyle = `rgba(${accent},${(depthA * (state.panel === 'GRAPH' ? 0.28 : 0.82)).toFixed(2)})`;
+          ctx.beginPath(); ctx.arc(p.x, p.y, sz, 0, Math.PI * 2); ctx.fill();
+        }
+
+        if (state.panel === 'TELEMETRY') {
+          for (let i = 0; i < 36; i++) {
+            const a = (i / 36) * Math.PI * 2 + tick * 0.005;
+            const loadBoost = (state.ramPct / 100) * 0.55 + state.voiceLevel * 1.1;
+            const len = 10 + 28 * Math.abs(Math.sin(tick * 0.04 + i * 0.55)) * Math.max(0.25, loadBoost);
+            const r1 = 122 * state.zoom, r2 = r1 + len * state.zoom;
+            ctx.beginPath(); ctx.moveTo(cx + Math.cos(a)*r1, cy + Math.sin(a)*r1);
+            ctx.lineTo(cx + Math.cos(a)*r2, cy + Math.sin(a)*r2);
+            ctx.strokeStyle = `rgba(${accent},0.8)`; ctx.lineWidth = 2.4; ctx.stroke();
+          }
+        }
+
+        const { nodes, edges, isNeo } = getActiveNodesAndEdges();
+        const gScale = state.panel === 'GRAPH' ? 1.4 : 1.18;
+        const gAlpha = state.panel === 'TELEMETRY' ? 0.35 : 0.92;
+        lastProjected = nodes.map(n => {
+          const p = project(n.x * gScale, n.y * gScale, n.z * gScale);
+          return p ? { ...p, node: n, isNeo } : null;
+        });
+
+        hoveredIdx = -1;
+        let bestDist = state.airCursorActive ? 54 : 34;
+        const lblPadY = state.airCursorActive ? 22 : 13;
+        const lblPadX = state.airCursorActive ? 115 : 86;
+        for (let i = 0; i < lastProjected.length; i++) {
+          const p = lastProjected[i];
+          if (!p) continue;
+          const dDot = Math.hypot(mouseX - p.x, mouseY - p.y);
+          const dLbl = (mouseX >= p.x - 10 && mouseX <= p.x + lblPadX && Math.abs(mouseY - p.y) <= lblPadY) ? 14 : 999;
+          const dist = Math.min(dDot, dLbl);
+          if (dist < bestDist) { bestDist = dist; hoveredIdx = i; }
+        }
+        canvas.classList.toggle('node-hover', hoveredIdx !== -1 && !state.locked);
+
+        ctx.font = '11px Consolas, monospace';
+        for (const edge of edges) {
+          const [a, b, rel] = edge;
+          const pa = lastProjected[a], pb = lastProjected[b];
+          if (!pa || !pb) continue;
+          const hi = hoveredIdx !== -1 && (a === hoveredIdx || b === hoveredIdx);
+          ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y);
+          ctx.lineWidth = hi ? 1.8 : 0.9;
+          ctx.strokeStyle = hi ? `rgba(${accent},0.92)` : `rgba(${accent},${(gAlpha * 0.32).toFixed(2)})`;
+          ctx.stroke();
+          if (hi && rel) { ctx.fillStyle = 'rgba(224,252,255,0.92)'; ctx.fillText(rel, (pa.x + pb.x)*0.5 + 4, (pa.y + pb.y)*0.5 - 3); }
+        }
+
+        for (let i = 0; i < lastProjected.length; i++) {
+          const p = lastProjected[i];
+          if (!p) continue;
+          const n = p.node;
+          const nColor = state.locked ? accent : (n.color || KIND_COLORS[n.kind] || accent);
+          const hi = i === hoveredIdx;
+          const isActiveMod = !p.isNeo && state.drawerOpen && state.drawerModule === n.key;
+          const nr = (n.r || 4.0) * p.s * (hi || isActiveMod ? 1.55 : 1.15);
+
+          if (hi || isActiveMod || n.key === 'pdfs') {
+            ctx.beginPath(); ctx.arc(p.x, p.y, nr + (hi ? 7 : 4), 0, Math.PI * 2);
+            ctx.strokeStyle = `rgba(${nColor},${hi || isActiveMod ? 0.85 : 0.38})`;
+            ctx.lineWidth = hi || isActiveMod ? 1.5 : 1.0; ctx.stroke();
+          }
+
+          ctx.fillStyle = `rgba(${nColor},${hi || isActiveMod ? 1 : gAlpha.toFixed(2)})`;
+          ctx.beginPath(); ctx.arc(p.x, p.y, nr, 0, Math.PI * 2); ctx.fill();
+
+          if (!p.isNeo || state.panel === 'GRAPH' || hi) {
+            let lbl = n.label;
+            if (!p.isNeo && n.key === 'pdfs' && state.counts.pdfs) lbl = `PDFs (${state.counts.pdfs})`;
+            else if (!p.isNeo && n.key === 'notes' && state.counts.notes) lbl = `NOTES (${state.counts.notes})`;
+            else if (!p.isNeo && n.key === 'files' && state.counts.files) lbl = `FILES (${state.counts.files})`;
+            ctx.fillStyle = hi || isActiveMod ? '#ffffff' : `rgba(218,252,255,${(gAlpha * 0.95).toFixed(2)})`;
+            ctx.fillText(lbl, p.x + nr + 7, p.y + 4);
+          }
+        }
+
+        ctx.restore();
+
+        const tip = document.getElementById('tooltip');
+        if (hoveredIdx !== -1 && lastProjected[hoveredIdx]) {
+          const p = lastProjected[hoveredIdx];
+          tip.style.display = 'block';
+          tip.style.left = `${Math.min(w - 230, p.x + 16)}px`;
+          tip.style.top = `${Math.max(12, p.y - 26)}px`;
+          tip.textContent = p.isNeo
+            ? `${p.node.label} [${p.node.kind || 'concept'}] • Click to ask Jarvis`
+            : `${p.node.label} • ${p.node.hint}`;
+        } else { tip.style.display = 'none'; }
+
+        if (tick % 8 === 0) {
+          const pct = Math.round(state.voiceLevel * 100);
+          document.getElementById('voiceTxt').textContent = `${pct}%`;
+          document.getElementById('voiceBar').style.width = `${pct}%`;
+        }
+      }
+      requestAnimationFrame(render);
+    }
+
+    canvas.addEventListener('pointerdown', (e) => {
+      downX = e.clientX; downY = e.clientY;
+      if (state.locked) return;
+      dragActive = true; lastX = e.clientX; lastY = e.clientY;
+    });
+    window.addEventListener('pointermove', (e) => {
+      mouseX = e.clientX; mouseY = e.clientY;
+      if (!dragActive || state.locked) return;
+      const dx = e.clientX - lastX, dy = e.clientY - lastY;
+      lastX = e.clientX; lastY = e.clientY;
+      state.velY = dx * 0.008; state.velX = dy * 0.006;
+      state.rotY += state.velY; state.rotX = Math.max(-1.2, Math.min(1.2, state.rotX + state.velX));
+    });
+    window.addEventListener('pointerup', (e) => {
+      const moved = Math.hypot(e.clientX - downX, e.clientY - downY);
+      dragActive = false;
+      if (e.target === canvas && moved < 7 && hoveredIdx !== -1 && lastProjected[hoveredIdx]) {
+        const p = lastProjected[hoveredIdx];
+        if (p.isNeo) {
+          const cmd = document.getElementById('cmdInput');
+          cmd.value = `What do you know about ${p.node.label}?`;
+          cmd.focus();
+        } else { handleModuleNodeClick(p.node); }
+      }
+    });
+    canvas.addEventListener('wheel', (e) => {
+      if (state.locked) return;
+      e.preventDefault();
+      state.zoom = Math.max(0.55, Math.min(2.8, state.zoom - e.deltaY * 0.001));
+      document.getElementById('zoomTxt').textContent = `${state.zoom.toFixed(2)}x`;
+    }, { passive: false });
+
+    // Bindings
+    document.getElementById('btnDrawerClose').onclick = closeModuleDrawer;
+    document.getElementById('btnDrawerFind').onclick = loadModuleItems;
+    document.getElementById('drawerSearch').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadModuleItems(); });
+    document.getElementById('drawerSearch').addEventListener('input', () => {
+      clearTimeout(window._searchDeb);
+      window._searchDeb = setTimeout(loadModuleItems, 240);
+    });
+
+    document.getElementById('btnChatToggle').onclick = () => state.chatOpen ? closeChatDrawer() : openChatDrawer();
+    document.getElementById('btnChatClose').onclick = closeChatDrawer;
+    document.getElementById('btnChatWide').onclick = () => {
+      state.chatWide = !state.chatWide;
+      document.getElementById('chatDrawer').classList.toggle('wide', state.chatWide);
+      document.getElementById('btnChatWide').textContent = state.chatWide ? 'COMPACT' : 'WIDE';
+    };
+    document.getElementById('btnChatClear').onclick = () => { state.chatMessages = []; renderChatMessages(false); syncUI(); };
+
+    document.getElementById('btnQuickToChat').onclick = openChatDrawer;
+    document.getElementById('btnQuickClose').onclick = hideQuickBanner;
+    document.getElementById('btnSpeak').onclick = () => { state.speakEnabled = !state.speakEnabled; if (!state.speakEnabled && 'speechSynthesis' in window) window.speechSynthesis.cancel(); syncUI(); };
+
+    document.getElementById('btnQuickSum').onclick = () => runPdfPrompt('Give a clear structured summary of this PDF with all key points.');
+    document.getElementById('btnQuickSolve').onclick = () => runPdfPrompt('Solve all questions or problems in this PDF step-by-step clearly.');
+    document.getElementById('btnQuickKeys').onclick = () => runPdfPrompt('Extract the key concepts, definitions, and formulas from this PDF.');
+    document.getElementById('btnQuickOpen').onclick = () => state.selectedPdf && openLocalPath(state.selectedPdf.path, false);
+    document.getElementById('btnClearPdf').onclick = () => { state.selectedPdf = null; syncSelectedPdfBar(); renderDrawerItems(); };
+
+    document.getElementById('btnSend').onclick = sendToJarvis;
+    document.getElementById('cmdInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendToJarvis(); });
+
+    document.getElementById('btnCore').onclick = () => setPanel('CORE');
+    document.getElementById('btnTelemetry').onclick = () => setPanel('TELEMETRY');
+    document.getElementById('btnGraph').onclick = () => setPanel('GRAPH');
+    document.getElementById('btnVoice').onclick = toggleVoice;
+    document.getElementById('btnLock').onclick = toggleLock;
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { closeModuleDrawer(); closeChatDrawer(); hideQuickBanner(); return; }
+      if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
+      if (e.key === '/') { e.preventDefault(); document.getElementById('cmdInput').focus(); return; }
+      const k = e.key.toLowerCase();
+      if (k === 'l') toggleLock();
+      else if (k === '1') setPanel('CORE');
+      else if (k === '2') setPanel('TELEMETRY');
+      else if (k === '3') setPanel('GRAPH');
+      else if (k === 'p') openModuleDrawer('pdfs');
+      else if (k === 'c') state.chatOpen ? closeChatDrawer() : openChatDrawer();
+      else if (k === 'arrowright') swipePanel(1);
+      else if (k === 'arrowleft') swipePanel(-1);
+    });
+
+    window.jarvisHUD = {
+      openPdfs: () => openModuleDrawer('pdfs'),
+      openChat: openChatDrawer,
+      applyGesture({ dx = 0, dy = 0, zoomDelta = 0, swipe = 0, locked } = {}) {
+        if (typeof locked === 'boolean') state.locked = locked;
+        if (state.locked) { syncUI(); return; }
+        state.rotY += dx;
+        state.rotX = Math.max(-1.2, Math.min(1.2, state.rotX + dy));
+        if (zoomDelta) state.zoom = Math.max(0.55, Math.min(2.8, state.zoom + zoomDelta));
+        if (swipe) swipePanel(swipe);
+        syncUI();
+      }
+    };
+
+    let bridgeWS = null;
+    function applyTelemetryPayload(d) {
+      if (!d) return;
+      state.apiOnline = !!d.api_online;
+      state.ramUsedGB = d.ram_used_gb ?? state.ramUsedGB;
+      state.ramTotalGB = d.ram_total_gb ?? state.ramTotalGB;
+      state.ramPct = d.ram_percent ?? state.ramPct;
+      state.cpuPct = d.cpu_percent ?? state.cpuPct;
+      state.llamaOnline = !!d.llama_online;
+      state.llamaSleeping = d.llama_sleeping;
+      state.neo4jOnline = !!d.neo4j_online;
+      state.procs = d.procs || state.procs;
+      state.counts = (d.counts && Object.keys(d.counts).length) ? d.counts : state.counts;
+      state.handOnline = !!d.hand_online || !!state.localHandsActive;
+      syncUI();
+    }
+
+    function connectBridgeWS() {
+      try {
+        bridgeWS = new WebSocket('ws://127.0.0.1:8765');
+      } catch (e) {
+        state.wsOnline = false;
+        setTimeout(connectBridgeWS, 3000);
+        return;
+      }
+      bridgeWS.onopen = () => {
+        state.wsOnline = true;
+        stopGesturePolling();
+        syncUI();
+      };
+      bridgeWS.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'telemetry') applyTelemetryPayload(msg.data);
+          else if (msg.type === 'graph' && msg.data && msg.data.online) {
+            state.neo4jOnline = true;
+            state.graphNodes = msg.data.nodes || [];
+            state.graphEdges = msg.data.edges || [];
+            syncUI();
+          } else if (msg.type === 'gesture') {
+            state.handOnline = true;
+            window.jarvisHUD.applyGesture(msg);
+          } else if (msg.type === 'hand_status') {
+            state.handOnline = !!msg.online;
+            syncUI();
+          } else if (msg.type === 'status' && typeof msg.thinking === 'boolean') {
+            state.thinking = msg.thinking;
+            syncUI();
+          } else if (msg.type === 'reply') {
+            hideQuickBanner();
+            appendAssistantResponse(msg.reply || '', msg.meta || 'JARVIS', !!msg.force_panel);
+          } else if (msg.type === 'open_pdfs') openModuleDrawer('pdfs');
+          else if (msg.type === 'open_chat') openChatDrawer();
+          else if (msg.type === 'set_panel' && msg.panel) setPanel(msg.panel);
+        } catch (e) {}
+      };
+      bridgeWS.onclose = () => {
+        state.wsOnline = false;
+        syncUI();
+        setTimeout(connectBridgeWS, 3000);
+      };
+      bridgeWS.onerror = () => { try { bridgeWS.close(); } catch (e) {} };
+    }
+    window.jarvisHUD.wsSend = (obj) => {
+      if (bridgeWS && bridgeWS.readyState === WebSocket.OPEN) {
+        bridgeWS.send(JSON.stringify(obj));
+        return true;
+      }
+      return false;
+    };
+
+    syncUI();
+    connectBridgeWS();
+    fetchTelemetry();
+    fetchGraph();
+    setInterval(() => { if (!state.wsOnline) fetchTelemetry(); }, 2000);
+    setInterval(() => { if (!document.hidden && state.panel === 'GRAPH') fetchGraph(); }, 30000);
+    render();
+
+    /* ---------------- Stage 3: Live Webcam Hand Gestures (MediaPipe) ---------------- */
+    let handLandmarker = null;
+    let camStream = null;
+    let handRafId = null;
+    let lastVideoTime = -1;
+
+    // Motion & zoom tracking
+    let prevHandX = null, prevHandY = null;
+    let prevTwoHandDist = null;
+    let prevWristX = null, prevWristY = null;
+    let fistSince = 0, openSince = 0;
+    let swipeCooldown = 0;
+
+    // Air Pointer & Dwell/Pinch Click state
+    let airX = w * 0.5, airY = h * 0.5;
+    let airInit = false;
+    let dwellKey = null, dwellSince = 0;
+    let clickCooldown = 0;
+    let lastPointTs = 0;
+    const RING_CIRC = 113.1;
+
+    const HAND_EDGES = [
+      [0,1],[1,2],[2,3],[3,4],
+      [0,5],[5,6],[6,7],[7,8],
+      [5,9],[9,10],[10,11],[11,12],
+      [9,13],[13,14],[14,15],[15,16],
+      [13,17],[17,18],[18,19],[19,20],[0,17]
+    ];
+
+    function dist2D(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+
+    function fingerExtended(lm, tip, pip) {
+      return dist2D(lm[tip], lm[0]) > dist2D(lm[pip], lm[0]) * 1.15;
+    }
+
+    function hideAirCursor() {
+      state.airCursorActive = false;
+      airInit = false;
+      dwellKey = null;
+      dwellSince = 0;
+      const cur = document.getElementById('airCursor');
+      const ring = document.getElementById('airRing');
+      if (cur) cur.classList.remove('show', 'locked-target', 'clicking');
+      if (ring) ring.style.strokeDashoffset = String(RING_CIRC);
+    }
+
+    function stopHands() {
+      state.localHandsActive = false;
+      state.handOnline = false;
+      hideAirCursor();
+      if (handRafId) { cancelAnimationFrame(handRafId); handRafId = null; }
+      if (camStream) { camStream.getTracks().forEach(t => t.stop()); camStream = null; }
+      const vid = document.getElementById('camVideo');
+      if (vid) vid.srcObject = null;
+      document.getElementById('camPip').classList.remove('show');
+      const btn = document.getElementById('btnHands');
+      btn.textContent = 'HANDS: OFF';
+      btn.classList.remove('active');
+      prevHandX = null; prevHandY = null; prevTwoHandDist = null; prevWristX = null; prevWristY = null; openSince = 0;
+      syncUI();
+    }
+
+    async function ensureHandLandmarker() {
+      if (handLandmarker) return handLandmarker;
+      const mp = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.mjs');
+      const vision = await mp.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm');
+      const modelUrl = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+      try {
+        handLandmarker = await mp.HandLandmarker.createFromOptions(vision, {
+          baseOptions: { modelAssetPath: modelUrl, delegate: 'GPU' },
+          runningMode: 'VIDEO',
+          numHands: 2
+        });
+      } catch (e) {
+        handLandmarker = await mp.HandLandmarker.createFromOptions(vision, {
+          baseOptions: { modelAssetPath: modelUrl, delegate: 'CPU' },
+          runningMode: 'VIDEO',
+          numHands: 2
+        });
+      }
+      return handLandmarker;
+    }
+
+    function resolveAirTarget(px, py) {
+      // 1. Check interactive UI elements first (PDF cards, drawer buttons, dock buttons)
+      const el = document.elementFromPoint(px, py);
+      if (el && el !== canvas) {
+        // Gentle auto-scroll when pointing near top/bottom edge of an open drawer
+        const scroller = el.closest('#drawerBody, #chatBody');
+        if (scroller) {
+          const r = scroller.getBoundingClientRect();
+          if (py < r.top + 38) scroller.scrollTop -= 7;
+          else if (py > r.bottom - 38) scroller.scrollTop += 7;
+        }
+        const clickable = el.closest('button, .card, .mini-btn, input');
+        if (clickable) {
+          const txt = (clickable.querySelector?.('.card-title')?.textContent || clickable.textContent || 'SELECT').trim().slice(0, 24);
+          return { kind: 'dom', key: 'dom:' + txt + ':' + Math.round(clickable.getBoundingClientRect().top), el: clickable, label: txt };
+        }
+        return null;
+      }
+
+      // 2. Otherwise check hovered 3D hologram node
+      if (hoveredIdx !== -1 && lastProjected[hoveredIdx]) {
+        const p = lastProjected[hoveredIdx];
+        return { kind: 'node', key: 'node:' + p.node.label, proj: p, label: p.node.label };
+      }
+      return null;
+    }
+
+    function fireAirClick(target, now) {
+      if (!target || now < clickCooldown) return;
+      clickCooldown = now + 900;
+      dwellSince = 0;
+      dwellKey = null;
+
+      const cur = document.getElementById('airCursor');
+      if (cur) {
+        cur.classList.add('clicking');
+        setTimeout(() => cur.classList.remove('clicking'), 160);
+      }
+
+      if (target.kind === 'dom' && target.el) {
+        if (target.el.tagName === 'INPUT') target.el.focus();
+        else target.el.click();
+      } else if (target.kind === 'node' && target.proj) {
+        const p = target.proj;
+        if (p.isNeo) {
+          const cmd = document.getElementById('cmdInput');
+          cmd.value = `What do you know about ${p.node.label}?`;
+          cmd.focus();
+        } else {
+          handleModuleNodeClick(p.node);
+        }
+      }
+    }
+
+    function updateAirPointer(lm, now, triggerPinchClick = false) {
+      state.airCursorActive = true;
+      lastPointTs = now;
+
+      // Map index fingertip (lm[8]) with an inner comfort box so all edges are reachable
+      const rawX = 1.0 - lm[8].x;
+      const rawY = lm[8].y;
+      const nx = Math.max(0, Math.min(1, (rawX - 0.12) / 0.76));
+      const ny = Math.max(0, Math.min(1, (rawY - 0.12) / 0.76));
+      const tx = nx * w;
+      const ty = ny * h;
+
+      if (!airInit) {
+        airX = tx; airY = ty; airInit = true;
+      } else {
+        airX += (tx - airX) * 0.34;
+        airY += (ty - airY) * 0.34;
+      }
+
+      // Feed smoothed cursor into the 3D hologram hover detector
+      mouseX = airX;
+      mouseY = airY;
+
+      const cur = document.getElementById('airCursor');
+      const ring = document.getElementById('airRing');
+      const lbl = document.getElementById('airCursorLbl');
+      cur.classList.add('show');
+      cur.style.left = `${airX.toFixed(1)}px`;
+      cur.style.top = `${airY.toFixed(1)}px`;
+
+      const target = resolveAirTarget(airX, airY);
+      if (target) {
+        cur.classList.add('locked-target');
+        lbl.textContent = target.label;
+
+        if (triggerPinchClick) {
+          ring.style.strokeDashoffset = '0';
+          fireAirClick(target, now);
+          return;
+        }
+
+        if (dwellKey !== target.key) {
+          dwellKey = target.key;
+          dwellSince = now;
+        }
+        const progress = Math.min(1, (now - dwellSince) / 650);
+        ring.style.strokeDashoffset = String((RING_CIRC * (1 - progress)).toFixed(1));
+        if (progress >= 1) {
+          fireAirClick(target, now);
+        }
+      } else {
+        cur.classList.remove('locked-target');
+        dwellKey = null;
+        dwellSince = 0;
+        ring.style.strokeDashoffset = String(RING_CIRC);
+      }
+    }
+
+    function isTightClosedFist(lm, palmSize) {
+      // Palm center across wrist + 4 base knuckles
+      const pc = {
+        x: (lm[0].x + lm[5].x + lm[9].x + lm[13].x + lm[17].x) / 5,
+        y: (lm[0].y + lm[5].y + lm[9].y + lm[13].y + lm[17].y) / 5
+      };
+      // Every finger must be strictly curled AND tucked close to the palm center
+      const fingers = [[8, 6], [12, 10], [16, 14], [20, 18]];
+      for (const [tip, pip] of fingers) {
+        const curled = dist2D(lm[tip], lm[0]) <= dist2D(lm[pip], lm[0]) * 1.02;
+        const tucked = dist2D(lm[tip], pc) <= palmSize * 0.78;
+        if (!curled || !tucked) return false;
+      }
+      // Thumb must also be folded across/against the closed fingers
+      const thumbTucked =
+        Math.min(dist2D(lm[4], lm[6]), dist2D(lm[4], lm[10]), dist2D(lm[4], lm[9]), dist2D(lm[4], pc)) <= palmSize * 0.72;
+      return thumbTucked;
+    }
+
+    function processSingleHand(lm, now) {
+      const lblEl = document.getElementById('camGestureTxt');
+      const idxUp = fingerExtended(lm, 8, 6);
+      const midUp = fingerExtended(lm, 12, 10);
+      const rngUp = fingerExtended(lm, 16, 14);
+      const pnkUp = fingerExtended(lm, 20, 18);
+
+      const palmSize = Math.max(0.05, dist2D(lm[0], lm[9]));
+      const pinchRatio = dist2D(lm[4], lm[8]) / palmSize;
+      const isQuickPinch = pinchRatio < 0.30;
+
+      // Measure wrist stability ("wrist completely locked")
+      const wx = lm[0].x, wy = lm[0].y;
+      const wristMove = (prevWristX !== null && prevWristY !== null)
+        ? Math.hypot(wx - prevWristX, wy - prevWristY)
+        : 0;
+      prevWristX = wx;
+      prevWristY = wy;
+      const wristSteady = wristMove < 0.022;
+
+      const isTightFist = isTightClosedFist(lm, palmSize);
+      const isFullyOpen = idxUp && midUp && rngUp && pnkUp;
+      const isPoint = idxUp && !midUp && !rngUp && !pnkUp;
+      const isTwoFingerZoom = idxUp && midUp && !rngUp && !pnkUp;
+      const isOpen = idxUp && midUp && rngUp;
+
+      const hx = 1.0 - lm[9].x;
+      const hy = lm[9].y;
+
+      // 1. LOCK: Only when ALL fingers are tightly closed AND wrist is completely steady
+      if (isTightFist) {
+        hideAirCursor();
+        openSince = 0;
+        if (!state.locked) {
+          if (wristSteady) {
+            if (!fistSince) fistSince = now;
+            lblEl.textContent = 'LOCKING FIST...';
+            if ((now - fistSince) >= 350) {
+              state.locked = true;
+              state.lockedByHand = true;
+              syncUI();
+              lblEl.textContent = 'LOCKED (OPEN HAND)';
+            }
+          } else {
+            fistSince = 0;
+            lblEl.textContent = 'HOLD WRIST STILL';
+          }
+        } else {
+          lblEl.textContent = 'LOCKED (OPEN HAND)';
+        }
+        prevHandX = hx; prevHandY = hy;
+        return;
+      } else {
+        fistSince = 0;
+      }
+
+      // 2. UNLOCK: As soon as you open your hand, unlock immediately
+      if (state.locked) {
+        hideAirCursor();
+        if (isFullyOpen && state.lockedByHand !== false) {
+          if (!openSince) openSince = now;
+          if ((now - openSince) >= 140) {
+            state.locked = false;
+            state.lockedByHand = false;
+            openSince = 0;
+            prevHandX = hx; prevHandY = hy;
+            syncUI();
+            lblEl.textContent = 'UNLOCKED';
+            return;
+          }
+        } else {
+          openSince = 0;
+        }
+        lblEl.textContent = state.lockedByHand === false ? 'MANUAL LOCK (L)' : 'LOCKED (OPEN HAND)';
+        prevHandX = hx; prevHandY = hy;
+        return;
+      }
+      openSince = 0;
+
+      // 3. Quick Pinch right after pointing -> Instant Click on hovered target
+      if (isQuickPinch && (now - lastPointTs) < 450) {
+        lblEl.textContent = 'PINCH CLICK!';
+        updateAirPointer(lm, now, true);
+        prevHandX = hx; prevHandY = hy;
+        return;
+      }
+
+      // 4. 1 Finger Point (Index only) -> Air Pointer + Dwell Click
+      if (isPoint) {
+        lblEl.textContent = 'POINT: AIM / CLICK';
+        updateAirPointer(lm, now, false);
+        prevHandX = null; prevHandY = null;
+        return;
+      }
+
+      hideAirCursor();
+
+      if (prevHandX === null || prevHandY === null) {
+        prevHandX = hx; prevHandY = hy;
+        return;
+      }
+
+      const rawDx = hx - prevHandX;
+      const rawDy = hy - prevHandY;
+      prevHandX = hx; prevHandY = hy;
+
+      // 5. 2 Fingers Up (Peace / V-sign) -> Smooth 1-Hand Zoom
+      if (isTwoFingerZoom) {
+        lblEl.textContent = `ZOOM (${state.zoom.toFixed(2)}x)`;
+        if (Math.abs(rawDy) > 0.0025) {
+          window.jarvisHUD.applyGesture({ zoomDelta: -rawDy * 5.2 });
+        }
+        return;
+      }
+
+      // 6. Fast Open-Palm Swipe -> Switch Panels
+      if (isOpen && Math.abs(rawDx) > 0.095 && Math.abs(rawDy) < 0.045 && now > swipeCooldown) {
+        const dir = rawDx > 0 ? 1 : -1;
+        window.jarvisHUD.applyGesture({ swipe: dir });
+        swipeCooldown = now + 1100;
+        lblEl.textContent = dir > 0 ? 'SWIPE NEXT ->' : '<- SWIPE PREV';
+        return;
+      }
+
+      // 7. Open Palm -> Rotate 3D Hologram
+      if (isOpen) {
+        lblEl.textContent = 'ROTATE 3D';
+        const dx = Math.abs(rawDx) > 0.0035 ? rawDx * 6.0 : 0;
+        const dy = Math.abs(rawDy) > 0.0035 ? rawDy * 4.2 : 0;
+        if (dx || dy) window.jarvisHUD.applyGesture({ dx, dy });
+        return;
+      }
+
+      lblEl.textContent = 'HAND READY';
+    }
+
+    function drawHandSkeleton(g, lm, c, color) {
+      g.strokeStyle = color;
+      g.lineWidth = 2;
+      for (const [a, b] of HAND_EDGES) {
+        g.beginPath();
+        g.moveTo((1 - lm[a].x) * c.width, lm[a].y * c.height);
+        g.lineTo((1 - lm[b].x) * c.width, lm[b].y * c.height);
+        g.stroke();
+      }
+      g.fillStyle = '#6ee7b7';
+      for (const p of lm) {
+        g.beginPath();
+        g.arc((1 - p.x) * c.width, p.y * c.height, 2.5, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+
+    function handLoop() {
+      if (!state.localHandsActive) return;
+      const vid = document.getElementById('camVideo');
+      const c = document.getElementById('camCanvas');
+      const g = c.getContext('2d');
+
+      if (vid.readyState >= 2 && handLandmarker) {
+        const now = performance.now();
+        if (vid.currentTime !== lastVideoTime) {
+          lastVideoTime = vid.currentTime;
+          const res = handLandmarker.detectForVideo(vid, now);
+
+          g.save();
+          g.scale(-1, 1);
+          g.globalAlpha = 0.35;
+          g.drawImage(vid, -c.width, 0, c.width, c.height);
+          g.restore();
+          g.fillStyle = 'rgba(2, 14, 24, 0.35)';
+          g.fillRect(0, 0, c.width, c.height);
+
+          const hands = res.landmarks || [];
+          if (hands.length >= 2 && !state.locked) {
+            // 2-HAND IRON-MAN ZOOM: Pull hands apart = Zoom In, Push together = Zoom Out
+            hideAirCursor();
+            prevHandX = null; prevHandY = null; fistSince = 0;
+            drawHandSkeleton(g, hands[0], c, '#6ee7b7');
+            drawHandSkeleton(g, hands[1], c, '#6ee7b7');
+
+            const d = dist2D(hands[0][9], hands[1][9]);
+            if (prevTwoHandDist !== null) {
+              const delta = d - prevTwoHandDist;
+              if (Math.abs(delta) > 0.003) {
+                window.jarvisHUD.applyGesture({ zoomDelta: delta * 4.6 });
+              }
+            }
+            prevTwoHandDist = d;
+            document.getElementById('camGestureTxt').textContent = `2-HAND ZOOM (${state.zoom.toFixed(2)}x)`;
+          } else if (hands.length >= 1) {
+            prevTwoHandDist = null;
+            drawHandSkeleton(g, hands[0], c, state.locked ? '#f59e0b' : '#38f3ff');
+            processSingleHand(hands[0], now);
+          } else {
+            hideAirCursor();
+            prevHandX = null; prevHandY = null; prevTwoHandDist = null; prevWristX = null; prevWristY = null; openSince = 0; fistSince = 0;
+            document.getElementById('camGestureTxt').textContent = 'SHOW HAND';
+          }
+        }
+      }
+      handRafId = requestAnimationFrame(handLoop);
+    }
+
+    async function toggleHands() {
+      const btn = document.getElementById('btnHands');
+      if (state.localHandsActive) {
+        stopHands();
+        return;
+      }
+      btn.textContent = 'HANDS: LOAD...';
+      try {
+        camStream = await navigator.mediaDevices.getUserMedia({
+          video: { width: 320, height: 240, facingMode: 'user' },
+          audio: false
+        });
+        const vid = document.getElementById('camVideo');
+        vid.srcObject = camStream;
+        await vid.play();
+        await ensureHandLandmarker();
+        state.localHandsActive = true;
+        state.handOnline = true;
+        document.getElementById('camPip').classList.add('show');
+        btn.textContent = 'HANDS: ON';
+        btn.classList.add('active');
+        syncUI();
+        handLoop();
+      } catch (err) {
+        stopHands();
+        showQuickBanner('Could not start hand tracking: ' + (err.message || err), 'HAND TRACKING');
+      }
+    }
+
+    document.getElementById('btnHands').onclick = toggleHands;
+    window.addEventListener('beforeunload', stopHands);
+  </script>
+</body>
+</html>

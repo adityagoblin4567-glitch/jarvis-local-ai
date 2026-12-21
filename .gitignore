@@ -28,3 +28,16 @@ start_llama.ps1
 *.pyc
 models/
 *.gguf
+*.db-wal
+*.db-shm
+*.sqlite*
+*.bak
+disabled_startup/
+.env.*
+*.key
+*.pem
+client_secret*.json
+credentials*.json
+token*.json
+*.onnx
+*.task
