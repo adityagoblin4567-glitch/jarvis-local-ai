@@ -151,26 +151,66 @@ def _search_google_news_rss(query: str, max_results: int = 5) -> list[dict]:
 
 
 def _search_ddgs_google(query: str, max_results: int = 5) -> list[dict]:
+    hits = []
     try:
         from ddgs import DDGS
-        rows = DDGS(timeout=8).text(query, max_results=max_results, backend="google") or []
-        hits = []
+        rows = DDGS(timeout=8).text(query, max_results=max_results, backend="auto") or []
         for row in rows:
             title = (row.get("title") or "").strip()
             link = (row.get("href") or row.get("url") or "").strip()
             body = (row.get("body") or row.get("snippet") or "").strip()
             if title and link:
+                _blob = f"{title} {link} {body}".lower()
+                if any(s in _blob for s in ("satta", "matka", "dpboss", "kalyan")) and "satta" not in query.lower():
+                    continue
                 hits.append({
                     "title": title,
                     "url": link,
                     "snippet": body,
                     "date": "",
-                    "source": "google",
+                    "source": "web",
                 })
-        return hits
     except Exception:
-        return []
+        pass
 
+    if hits:
+        return hits[:max_results]
+
+    # Reliable fallback: DuckDuckGo HTML endpoint (no API key, no JS required)
+    try:
+        r = requests.post(
+            "https://html.duckduckgo.com/html/",
+            data={"q": query},
+            headers=HEADERS,
+            timeout=8,
+        )
+        if r.status_code == 200:
+            blocks = re.findall(
+                r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>.*?'
+                r'class="result__snippet"[^>]*>(.*?)</(?:a|div)>',
+                r.text,
+                re.S,
+            )
+            for raw_url, raw_title, raw_snip in blocks:
+                link = html.unescape(raw_url).strip()
+                m_u = re.search(r"uddg=([^&]+)", link)
+                if m_u:
+                    link = urllib.parse.unquote(m_u.group(1))
+                title = _strip_html(raw_title)
+                body = _strip_html(raw_snip)
+                if title and link.startswith("http"):
+                    hits.append({
+                        "title": title,
+                        "url": link,
+                        "snippet": body,
+                        "date": "",
+                        "source": "ddg_html",
+                    })
+                if len(hits) >= max_results:
+                    break
+    except Exception:
+        pass
+    return hits
 
 def _search_wikipedia(query: str, max_results: int = 2) -> list[dict]:
     try:

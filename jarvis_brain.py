@@ -30,7 +30,7 @@ from jarvis_wa_media import (
     looks_like_wa_media_request,
     start_wa_media_flow,
 )
-from jarvis_inbox import fetch_emails, reply_to_email, send_email
+from jarvis_inbox import fetch_emails, open_email, reply_to_email, send_email
 from jarvis_router import (
     dispatch_single_intent,
     enrich_with_clipboard_context,
@@ -1400,9 +1400,276 @@ def handle_briefing(text: str) -> str:
     return build_briefing(ask_llm_fn=ask_llm)
 
 
+
+def _is_open_email_request(text: str) -> bool:
+    low = text.lower().strip()
+    return bool(re.search(
+        r"\b(?:open|view|launch|pull\s+up|show\s+in\s+gmail)\s+(?:the\s+|my\s+|that\s+|this\s+)?(?:(?:latest|newest|last|first|second|third|\d+(?:st|nd|rd|th))\s+)?(?:e-?mail|mail|message|thread)(?:\s*#?\d+)?\b",
+        low,
+    ))
+
+
+def handle_open_email(text: str) -> str:
+    global LAST_EMAILS
+    low = text.lower().strip()
+
+    # Ensure we have a recent email list for indexed requests
+    if not LAST_EMAILS:
+        try:
+            LAST_EMAILS = fetch_emails(limit=10, query="in:inbox")
+        except Exception as e:
+            return f"Could not fetch emails from Gmail: {e}"
+
+    # Case A: "open email #2" / "open the 2nd email" / "open second email"
+    ordinals = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5}
+    idx = None
+    m_num = re.search(r"(?:e-?mail|mail|message|thread)\s*#?\s*(\d+)\b", low)
+    if m_num:
+        idx = int(m_num.group(1))
+    else:
+        m_ord = re.search(r"\b(\d+)(?:st|nd|rd|th)\s+(?:e-?mail|mail|message|thread)\b", low)
+        if m_ord:
+            idx = int(m_ord.group(1))
+        else:
+            for word, val in ordinals.items():
+                if re.search(rf"\b{word}\s+(?:e-?mail|mail|message|thread)\b", low):
+                    idx = val
+                    break
+    if idx is not None:
+        if 1 <= idx <= len(LAST_EMAILS):
+            target = LAST_EMAILS[idx - 1]
+            url = open_email(target)
+            subj = target.get("subject", "(no subject)")
+            sender = (target.get("sender_name") or target.get("from_raw") or target.get("sender_email") or target.get("from") or "unknown sender")
+            return f"Opened email #{idx}: '{subj}' from {sender}\n{url}"
+        return f"I only have {len(LAST_EMAILS)} emails loaded right now. Try 'check my emails' first."
+
+    # Case B: "open latest/newest/last email"
+    if re.search(r"\b(?:latest|newest|last|most\s+recent)\s+(?:e-?mail|mail|message|thread)\b", low):
+        if LAST_EMAILS:
+            target = LAST_EMAILS[0]
+            url = open_email(target)
+            subj = target.get("subject", "(no subject)")
+            sender = (target.get("sender_name") or target.get("from_raw") or target.get("sender_email") or target.get("from") or "unknown sender")
+            return f"Opened latest email: '{subj}' from {sender}\n{url}"
+
+    # Case C: "open the email from <name/query>" or "open email about <subject>"
+    m_q = re.search(r"(?:from|about|regarding|by|with)\s+(.+)$", text.strip(), re.I)
+    if m_q:
+        q = m_q.group(1).strip().rstrip("?.!")
+        q_low = q.lower()
+        for em in LAST_EMAILS:
+            blob = f"{em.get('from', '')} {em.get('subject', '')} {em.get('snippet', '')}".lower()
+            if q_low in blob:
+                url = open_email(em)
+                return f"Opened email: '{em.get('subject', '(no subject)')}' from {(em.get('sender_name') or em.get('from_raw') or em.get('sender_email') or em.get('from') or 'unknown')}\n{url}"
+        try:
+            hits = fetch_emails(limit=3, query=q)
+            if hits:
+                url = open_email(hits[0])
+                return f"Opened matching email: '{hits[0].get('subject', '(no subject)')}' from {(hits[0].get('sender_name') or hits[0].get('from_raw') or hits[0].get('sender_email') or hits[0].get('from') or 'unknown')}\n{url}"
+        except Exception:
+            pass
+        url = open_email(q)
+        return f"No exact match in recent inbox; opened Gmail search for '{q}'.\n{url}"
+
+    # Fallback: open latest email
+    target = LAST_EMAILS[0]
+    url = open_email(target)
+    return f"Opened latest email: '{target.get('subject', '(no subject)')}' from {(target.get('sender_name') or target.get('from_raw') or target.get('sender_email') or target.get('from') or 'unknown')}\n{url}"
+
+
+
+LAST_YT_RESULTS: list[dict] = []
+
+
+def _minimize_hud_window() -> None:
+    """Minimize the Jarvis HUD window (Edge/Chrome app or browser tab titled Jarvis)."""
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        SW_MINIMIZE = 6
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def _cb(hwnd, _lparam):
+            if user32.IsWindowVisible(hwnd):
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length > 0:
+                    buf = ctypes.create_unicode_buffer(length + 1)
+                    user32.GetWindowTextW(hwnd, buf, length + 1)
+                    title = buf.value.lower()
+                    if "jarvis" in title and "powershell" not in title and "code" not in title:
+                        user32.ShowWindow(hwnd, SW_MINIMIZE)
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(_cb), 0)
+    except Exception:
+        pass
+
+
+def _yt_search_videos(query: str, max_results: int = 5, order: str = "relevance") -> list[dict]:
+    """Search YouTube via youtube_token.json if available, else scrape basic watch links."""
+    import html as _html, os, urllib.parse, urllib.request
+    token_path = os.path.join(os.path.dirname(__file__), "youtube_token.json")
+    if os.path.exists(token_path):
+        try:
+            from google.oauth2.credentials import Credentials
+            from google.auth.transport.requests import Request
+            from googleapiclient.discovery import build
+            creds = Credentials.from_authorized_user_file(token_path)
+            if creds and creds.expired and creds.refresh_token:
+                creds.refresh(Request())
+            yt = build("youtube", "v3", credentials=creds)
+
+            channel_id = None
+            if order == "date":
+                ch_resp = yt.search().list(part="snippet", q=query, type="channel", maxResults=1).execute()
+                ch_items = ch_resp.get("items", [])
+                if ch_items:
+                    channel_id = ch_items[0].get("id", {}).get("channelId")
+
+            kwargs = dict(part="snippet", type="video", order=order, maxResults=max_results)
+            if channel_id:
+                kwargs["channelId"] = channel_id
+            else:
+                kwargs["q"] = query
+
+            resp = yt.search().list(**kwargs).execute()
+            items = []
+            for it in resp.get("items", []):
+                vid = it.get("id", {}).get("videoId")
+                sn = it.get("snippet", {})
+                if vid:
+                    items.append({
+                        "id": vid,
+                        "title": _html.unescape(sn.get("title", "Untitled")),
+                        "channel": _html.unescape(sn.get("channelTitle", "")),
+                        "url": f"https://www.youtube.com/watch?v={vid}",
+                    })
+            if items:
+                return items
+        except Exception:
+            pass
+
+    try:
+        search_url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}"
+        req = urllib.request.Request(search_url, headers={"User-Agent": "Mozilla/5.0"})
+        html_text = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore")
+        seen = []
+        for vid in re.findall(r'"videoId":"([a-zA-Z0-9_-]{11})"', html_text):
+            if vid not in seen:
+                seen.append(vid)
+            if len(seen) >= max_results:
+                break
+        return [{"id": v, "title": f"Video #{i+1}", "channel": "", "url": f"https://www.youtube.com/watch?v={v}"} for i, v in enumerate(seen)]
+    except Exception:
+        return []
+
+def _is_youtube_request(text: str) -> bool:
+    low = text.lower().strip()
+    if re.search(r"\b(?:youtube|yt)\b", low):
+        return True
+    if re.search(r"\b(?:video|videos|channel|youtuber|creator)\b", low) and re.search(
+        r"\b(?:play|open|watch|latest|newest|last|first|second|third|fourth|fifth|\d+(?:st|nd|rd|th))\b", low
+    ):
+        return True
+    if re.search(r"\b(?:play|open|watch)\s+(?:the\s+)?(?:(?:first|second|third|fourth|fifth|\d+(?:st|nd|rd|th))|video\s*#?\d+)\b", low):
+        return True
+    return False
+
+def handle_youtube(text: str) -> str:
+    global LAST_YT_RESULTS
+    import urllib.parse
+
+    low = text.lower().strip()
+
+    # Case 1: "play the 1st video" / "play 2nd video" / "play video #3"
+    ordinals = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5}
+    idx = None
+    m_num = re.search(r"\bvideo\s*#?\s*(\d+)\b", low)
+    if m_num:
+        idx = int(m_num.group(1))
+    else:
+        m_ord = re.search(r"\b(\d+)(?:st|nd|rd|th)\s+(?:video|one)?\b", low)
+        if m_ord:
+            idx = int(m_ord.group(1))
+        else:
+            for word, val in ordinals.items():
+                if re.search(rf"\b{word}\b", low):
+                    idx = val
+                    break
+    if idx is not None and not re.search(r"\b(?:latest|newest|search)\b", low):
+        if not LAST_YT_RESULTS:
+            return "No recent YouTube search loaded yet. Try 'search youtube for <topic>' first."
+        if 1 <= idx <= len(LAST_YT_RESULTS):
+            v = LAST_YT_RESULTS[idx - 1]
+            _minimize_hud_window()
+            webbrowser.open(v["url"])
+            return f"Playing video #{idx}: '{v['title']}'\n{v['url']}"
+        return f"I only have {len(LAST_YT_RESULTS)} videos loaded from the last search."
+
+    # Case 2: "play latest video of <creator>" OR "play <creator> latest video"
+    creator = ""
+    m_latest_1 = re.search(r"(?:latest|newest|last)\s+video\s+(?:of|by|from)\s+(.+)$", text.strip(), re.I)
+    m_latest_2 = re.search(r"(?:play|watch|open)?\s*(?:the\s+)?(.+?)\s+(?:latest|newest|last)\s+video\b", text.strip(), re.I)
+    if m_latest_1:
+        creator = m_latest_1.group(1)
+    elif m_latest_2:
+        creator = m_latest_2.group(1)
+    creator = re.sub(r"\b(?:on\s+)?(?:youtube|yt)\b", "", creator, flags=re.I).strip(" ?.!,'\"")
+
+    if creator:
+        results = _yt_search_videos(creator, max_results=5, order="date")
+        if results:
+            LAST_YT_RESULTS = results
+            v = results[0]
+            _minimize_hud_window()
+            webbrowser.open(v["url"])
+            ch = f" ({v['channel']})" if v.get("channel") else ""
+            return f"Playing latest video from {creator}{ch}: '{v['title']}'\n{v['url']}"
+        url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(creator)}"
+        _minimize_hud_window()
+        webbrowser.open(url)
+        return f"Opened YouTube search for '{creator}'.\n{url}"
+
+    # Case 3: Extract any search topic (even casual phrasing like "yt souL zeref" or "play lofi on yt")
+    cleaned = re.sub(
+        r"\b(?:open|launch|go\s+to|search|find|look\s+up|show|play|watch|on|in|for|about|and|the|a|youtube|yt|video|videos)\b",
+        " ",
+        text.strip(),
+        flags=re.I,
+    )
+    query = re.sub(r"\s+", " ", cleaned).strip(" ?.!")
+
+    if query:
+        results = _yt_search_videos(query, max_results=5, order="relevance")
+        LAST_YT_RESULTS = results
+        url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}"
+        _minimize_hud_window()
+        webbrowser.open(url)
+        if results:
+            lines = [f"Minimized HUD & opened YouTube search for '{query}':"]
+            for i, v in enumerate(results, 1):
+                lines.append(f"  {i}. {v['title']}")
+            lines.append("Say 'play the 1st video' or 'play the 2nd video' to watch one.")
+            return "\n".join(lines)
+        return f"Minimized HUD & opened YouTube search for '{query}'.\n{url}"
+
+    # Case 4: Plain "open youtube"
+    _minimize_hud_window()
+    url = "https://www.youtube.com"
+    webbrowser.open(url)
+    return f"Minimized HUD & opened YouTube.\n{url}"
+
 def handle(text: str, images: list[str] | None = None) -> str:
     text = _normalize_remember_typos(text)
     low = text.lower()
+
+    if _is_youtube_request(text):
+        print("[Router] intent=youtube")
+        reply = handle_youtube(text)
+        _remember_turn(text, reply)
+        return reply
     if images:
         print(f"[Router] intent=vision_upload ({len(images)} image(s))")
         reply = handle_vision_request(text, images=images)
@@ -1439,6 +1706,18 @@ def handle(text: str, images: list[str] | None = None) -> str:
     if is_briefing_request(text):
         print("[Router] intent=briefing")
         reply = handle_briefing(text)
+        _remember_turn(text, reply)
+        return reply
+
+    if _is_open_email_request(text):
+        print("[Router] intent=open_email")
+        reply = handle_open_email(text)
+        _remember_turn(text, reply)
+        return reply
+
+    if _is_gmail_request(text):
+        print("[Router] intent=gmail")
+        reply = handle_inbox(text)
         _remember_turn(text, reply)
         return reply
 

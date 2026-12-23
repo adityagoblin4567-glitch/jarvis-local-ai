@@ -41,3 +41,15 @@ credentials*.json
 token*.json
 *.onnx
 *.task
+uploads/
+clips/
+config/contact_aliases.json
+logs/*.json
+youtube_token.json
+calendar_token.json
+gmail_token.json
+client_secret*.json
+*.mp4
+*.mkv
+*.onnx
+*.task
