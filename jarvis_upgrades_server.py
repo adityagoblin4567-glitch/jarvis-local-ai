@@ -6,6 +6,8 @@ Phase 1 works even before Phase 2/3/4 optional pip packages are installed.
 """
 from __future__ import annotations
 
+import jarvis_security
+
 # JARVIS_TELEGRAM_IPV4_V1: Force IPv4 for api.telegram.org (fixes WinError 10054 IPv6 reset)
 import socket as _tg_sock
 if not getattr(_tg_sock, "_jarvis_tg_ipv4_patched", False):
@@ -182,7 +184,7 @@ class UpgradesHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        jarvis_security.send_cors(self)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
@@ -192,11 +194,11 @@ class UpgradesHandler(BaseHTTPRequestHandler):
         if not html_path.exists():
             self._send_json({"ok": False, "error": f"Not found: {html_path.name}"}, 404)
             return
-        body = html_path.read_bytes()
+        body = jarvis_security.inject_token(html_path.read_bytes())
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        jarvis_security.send_cors(self)
         self.end_headers()
         self.wfile.write(body)
 
@@ -209,13 +211,17 @@ class UpgradesHandler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(length).decode("utf-8"))
 
     def do_OPTIONS(self):
+        if not jarvis_security.check_request(self):
+            return
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        jarvis_security.send_cors(self)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
 
     def do_GET(self):
+        if not jarvis_security.check_request(self):
+            return
         parsed = urllib.parse.urlparse(self.path)
         p = parsed.path.rstrip("/") or "/"
         qs = urllib.parse.parse_qs(parsed.query)
@@ -284,6 +290,8 @@ class UpgradesHandler(BaseHTTPRequestHandler):
             return self._send_json({"ok": False, "error": str(e)}, 500)
 
     def do_POST(self):
+        if not jarvis_security.check_request(self):
+            return
         # JARVIS_STAGE_FILE_V1: Handle raw binary or JSON file staging before JSON body parse
         if self.path.split("?", 1)[0] == "/hud/stage_file":
             try:
@@ -299,7 +307,7 @@ class UpgradesHandler(BaseHTTPRequestHandler):
                     if _jb.get("clear"):
                         return self._send_json(jarvis_whatsapp_call.clear_staged_file())
                     if _jb.get("file_path"):
-                        return self._send_json(jarvis_whatsapp_call.stage_file_path(str(_jb["file_path"])))
+                        return self._send_json({"ok": False, "error": "Upload the file; local paths are not accepted over HTTP."}, 403)
                     if _jb.get("file_b64") and _jb.get("filename"):
                         return self._send_json(jarvis_whatsapp_call.stage_file_bytes(str(_jb["filename"]), _b64_st.b64decode(str(_jb["file_b64"]))))
                     return self._send_json({"ok": False, "error": "Provide file bytes, file_path, or clear=true"})
@@ -391,6 +399,9 @@ class UpgradesHandler(BaseHTTPRequestHandler):
                     _out = _up_dir / f"{int(time.time())}_{_safe}"
                     _out.write_bytes(_b64_wa.b64decode(str(body["file_b64"])))
                     _fp = str(_out)
+                _root = (Path(__file__).resolve().parent / "uploads").resolve()
+                if _fp and not Path(_fp).resolve().is_relative_to(_root):
+                    return self._send_json({"ok": False, "error": "Only files inside uploads/ are allowed."}, 403)
                 return self._send_json(jarvis_whatsapp_call.send_media(
                     contact_query=str(body.get("contact") or ""),
                     file_path=_fp,

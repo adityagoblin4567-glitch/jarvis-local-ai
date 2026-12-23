@@ -8,6 +8,8 @@ Uses verified Dec 2026 SDK APIs:
 """
 from __future__ import annotations
 
+import jarvis_security
+
 import base64
 import json
 import mimetypes
@@ -70,7 +72,9 @@ def _strip_prefix(prompt: str) -> str:
 def _http_post_json(url: str, payload: dict, timeout: float = 120.0) -> dict:
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
-        url, data=data, headers={"Content-Type": "application/json"}, method="POST"
+        url, data=data, method="POST",
+        headers={"Content-Type": "application/json",
+                 **(jarvis_security.auth_headers() if re.match(r"http://(127\.0\.0\.1|localhost):809[56]/", url) else {})}
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))

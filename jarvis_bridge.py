@@ -7,6 +7,8 @@ through jarvis_upgrades_server.py (:8096).
 """
 from __future__ import annotations
 
+import jarvis_security
+
 import asyncio
 import json
 import os
@@ -40,6 +42,8 @@ except Exception:
 def _http_json(method: str, url: str, payload: dict | None = None, timeout: float = 6.0) -> dict:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
+    if url.startswith((API_BASE, UPG_BASE)):
+        headers.update(jarvis_security.auth_headers())
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
@@ -228,6 +232,12 @@ async def _handle_message(ws, msg: dict):
 
 
 async def _handler(websocket, *args):
+    req = getattr(websocket, "request", None)
+    path = req.path if req is not None else getattr(websocket, "path", "")
+    sent = (urllib.parse.parse_qs(urllib.parse.urlparse(path).query).get("token") or [""])[0]
+    if not jarvis_security.token_ok(sent):
+        await websocket.close(1008, "unauthorized")
+        return
     CLIENTS.add(websocket)
     try:
         data = await asyncio.to_thread(_fetch_telemetry_sync)
@@ -260,7 +270,8 @@ async def _telemetry_loop():
 
 async def main():
     print(f"[JarvisBridge] WebSocket bridge listening on ws://{HOST}:{WS_PORT} (core :8095 | upgrades :8096)", flush=True)
-    async with ws_serve(_handler, HOST, WS_PORT, max_size=8 * 1024 * 1024):
+    async with ws_serve(_handler, HOST, WS_PORT, max_size=8 * 1024 * 1024,
+                        origins=[*jarvis_security.ALLOWED_ORIGINS, None]):
         await _telemetry_loop()
 
 

@@ -53,3 +53,7 @@ client_secret*.json
 *.mkv
 *.onnx
 *.task
+
+config/api_token.txt
+
+backup_pre_security/

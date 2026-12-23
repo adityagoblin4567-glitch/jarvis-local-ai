@@ -82,7 +82,8 @@ try {
         if ($DebugMode) { Write-Host ("[CMD] {0} ({1:N2})" -f $res.Text, $res.Confidence) }
         try {
             $body = @{ text = $res.Text; confidence = [math]::Round($res.Confidence, 3) } | ConvertTo-Json -Compress
-            Invoke-RestMethod -Uri $Endpoint -Method Post -ContentType "application/json" -Body $body -TimeoutSec 2 | Out-Null
+            $token = if ($env:JARVIS_TOKEN) { $env:JARVIS_TOKEN } else { (Get-Content "$PSScriptRoot\config\api_token.txt" -Raw).Trim() }
+            Invoke-RestMethod -Uri $Endpoint -Headers @{ Authorization = "Bearer $token" } -Method Post -ContentType "application/json" -Body $body -TimeoutSec 2 | Out-Null
         } catch {}
     }
 } finally {

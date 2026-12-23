@@ -1,5 +1,6 @@
 ﻿import datetime
 import json
+import jarvis_security
 import math
 import os
 import sqlite3
@@ -21,7 +22,8 @@ MEMORY_DB = os.path.join(BASE_DIR, "jarvis_memory.db")
 FILE_INDEX_DB = os.path.join(BASE_DIR, "file_index.db")
 WEBUI_DB = os.path.join(os.path.expanduser("~"), ".open-webui", "webui.db")
 
-BLOCKED_OPEN_EXTS = {".exe", ".bat", ".cmd", ".ps1", ".vbs", ".msi", ".com", ".scr", ".reg"}
+SAFE_OPEN_EXTS = {".pdf", ".txt", ".md", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp3", ".wav",
+                  ".mp4", ".mkv", ".docx", ".xlsx", ".pptx", ".csv"}
 
 _lock = threading.Lock()
 _telemetry_cache = {"ts": 0.0, "data": None}
@@ -85,7 +87,8 @@ def _fmt_size(n: int) -> str:
 
 def _is_path_allowed(norm_path: str) -> bool:
     home = os.path.abspath(os.path.expanduser("~")).lower()
-    if norm_path.lower().startswith(home):
+    real = os.path.realpath(norm_path).lower()
+    if real == home or real.startswith(home.rstrip(os.sep) + os.sep):
         return True
     con = _ro_connect(FILE_INDEX_DB)
     if con is not None:
@@ -598,7 +601,7 @@ def open_local_file(path_str: str, reveal: bool = False) -> dict:
         return {"ok": False, "error": "Path is outside your indexed user folders"}
 
     ext = os.path.splitext(norm)[1].lower()
-    if reveal or ext in BLOCKED_OPEN_EXTS:
+    if reveal or ext not in SAFE_OPEN_EXTS:
         subprocess.Popen(["explorer", f"/select,{norm}"])
         return {"ok": True, "action": "revealed", "path": norm}
 
@@ -736,6 +739,8 @@ def handle_get(handler, path: str) -> None:
     qs = parse_qs(urlparse(handler.path).query)
     if path == "/hud":
         html_bytes = get_hud_html()
+        if html_bytes is not None:
+            html_bytes = jarvis_security.inject_token(html_bytes)
         if html_bytes is None:
             handler._send_json(404, {"error": "hud/jarvis_hud.html not found"})
             return
