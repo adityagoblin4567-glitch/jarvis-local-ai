@@ -107,17 +107,27 @@ def test_inject_token_escapes_script_breakout(monkeypatch):
 
 def test_hud_api_blocks_sensitive_home_paths(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     env_file = tmp_path / ".env"
     env_file.write_text("SECRET=1", encoding="utf-8")
     ssh_dir = tmp_path / ".ssh"
     ssh_dir.mkdir()
     key_file = ssh_dir / "id_rsa"
     key_file.write_text("private", encoding="utf-8")
+    appdata_file = tmp_path / "AppData" / "secret.txt"
+    appdata_file.parent.mkdir()
+    appdata_file.write_text("cookies", encoding="utf-8")
+    proj_cfg_pdf = tmp_path / "project" / "config" / "manual.pdf"
+    proj_cfg_pdf.parent.mkdir(parents=True)
+    proj_cfg_pdf.write_bytes(b"%PDF")
     safe_pdf = tmp_path / "notes.pdf"
     safe_pdf.write_bytes(b"%PDF")
 
     assert not jarvis_hud_api._is_path_allowed(str(env_file))
     assert not jarvis_hud_api._is_path_allowed(str(key_file))
+    assert not jarvis_hud_api._is_path_allowed(str(appdata_file))
+    assert not jarvis_hud_api._is_path_allowed(str(jarvis_hud_api.CONFIG_DIR / "api_token.txt"))
+    assert jarvis_hud_api._is_path_allowed(str(proj_cfg_pdf))
     assert jarvis_hud_api._is_path_allowed(str(safe_pdf))
 
 

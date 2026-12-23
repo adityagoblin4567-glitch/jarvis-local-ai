@@ -14,8 +14,8 @@ from urllib.parse import parse_qs, urlparse
 import psutil
 
 import jarvis_security
-from jarvis_config import get_env
-from jarvis_utils import extract_pdf_text, get_logger, parse_content_length
+from jarvis_config import CONFIG_DIR, get_env
+from jarvis_utils import extract_pdf_text, get_logger, is_path_within, parse_content_length
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HUD_HTML_PATH = os.path.join(BASE_DIR, "hud", "jarvis_hud.html")
@@ -31,7 +31,7 @@ WEBUI_DB = os.path.join(_WEBUI_DATA_DIR, "webui.db")
 
 SAFE_OPEN_EXTS = {".pdf", ".txt", ".md", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp3", ".wav",
                   ".mp4", ".mkv", ".docx", ".xlsx", ".pptx", ".csv"}
-_BLOCKED_SEGMENTS = {".ssh", ".gnupg", ".aws", ".azure", ".kube", "appdata", "config"}
+_BLOCKED_SEGMENTS = {".ssh", ".gnupg", ".aws", ".azure", ".kube", "appdata"}
 _BLOCKED_NAMES = {".env", "credentials.json", "gmail_token.json", "calendar_token.json", "youtube_token.json", "api_token.txt"}
 
 _lock = threading.Lock()
@@ -94,12 +94,20 @@ def _fmt_size(n: int) -> str:
     return ""
 
 
-def _is_sensitive_path(real_path: str) -> bool:
+def _is_sensitive_path(real_path: str, home_path: str | None = None) -> bool:
     p = Path(real_path)
     name_low = p.name.lower()
     if name_low in _BLOCKED_NAMES or name_low.startswith(".env.") or name_low.endswith((".key", ".pem")):
         return True
-    parts_low = {part.lower() for part in p.parts}
+    if is_path_within(real_path, [CONFIG_DIR]):
+        return True
+    check_parts = p.parts
+    if home_path:
+        try:
+            check_parts = p.relative_to(Path(home_path)).parts
+        except ValueError:
+            check_parts = p.parts
+    parts_low = {part.lower() for part in check_parts}
     if parts_low & _BLOCKED_SEGMENTS:
         return True
     return False
@@ -107,11 +115,12 @@ def _is_sensitive_path(real_path: str) -> bool:
 
 def _is_path_allowed(norm_path: str) -> bool:
     real = os.path.realpath(norm_path)
-    if _is_sensitive_path(real):
+    home_real = os.path.realpath(os.path.expanduser("~"))
+    if _is_sensitive_path(real, home_path=home_real):
         return False
     real_low = real.lower()
-    home = os.path.realpath(os.path.expanduser("~")).lower()
-    if real_low == home or real_low.startswith(home.rstrip(os.sep) + os.sep):
+    home_low = home_real.lower()
+    if real_low == home_low or real_low.startswith(home_low.rstrip(os.sep) + os.sep):
         return True
     con = _ro_connect(FILE_INDEX_DB)
     if con is not None:
