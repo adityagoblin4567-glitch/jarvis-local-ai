@@ -6,29 +6,18 @@ Security: Incoming Telegram commands are strictly locked to TELEGRAM_ALLOWED_CHA
 """
 from __future__ import annotations
 
-# JARVIS_TELEGRAM_IPV4_V1: Force IPv4 for api.telegram.org
-import socket as _tg_sock
-if not getattr(_tg_sock, '_jarvis_tg_ipv4_patched', False):
-    _tg_orig_gai = _tg_sock.getaddrinfo
-    def _tg_ipv4_gai(host, port, family=0, type=0, proto=0, flags=0):
-        if isinstance(host, str) and host.lower().endswith('telegram.org'):
-            family = _tg_sock.AF_INET
-        return _tg_orig_gai(host, port, family, type, proto, flags)
-    _tg_sock.getaddrinfo = _tg_ipv4_gai
-    _tg_sock._jarvis_tg_ipv4_patched = True
-
-
 import json
 import threading
 import time
-import urllib.parse
 import urllib.request
 from typing import Callable, Optional
 
 from jarvis_config import get_env
+from jarvis_utils import get_logger, patch_telegram_ipv4, redact_secrets
 
 _POLL_STOP = threading.Event()
 _POLL_THREAD: Optional[threading.Thread] = None
+_log = get_logger("JarvisNotify")
 
 
 def _post_json(url: str, payload: dict, headers: Optional[dict] = None, timeout: float = 15.0) -> dict:
@@ -41,6 +30,7 @@ def _post_json(url: str, payload: dict, headers: Optional[dict] = None, timeout:
 
 
 def send_telegram(text: str, chat_id: Optional[str] = None) -> dict:
+    patch_telegram_ipv4()
     token = get_env("TELEGRAM_BOT_TOKEN")
     cid = str(chat_id or get_env("TELEGRAM_ALLOWED_CHAT_ID")).strip()
     if not token or not cid:
@@ -52,7 +42,7 @@ def send_telegram(text: str, chat_id: Optional[str] = None) -> dict:
         res = _post_json(url, {"chat_id": cid, "text": body})
         return {"ok": bool(res.get("ok")), "channel": "telegram", "message_id": (res.get("result") or {}).get("message_id")}
     except Exception as e:
-        return {"ok": False, "channel": "telegram", "error": str(e)}
+        return {"ok": False, "channel": "telegram", "error": redact_secrets(str(e))}
 
 
 def send_whatsapp_cloud(text: str) -> dict:
@@ -72,7 +62,7 @@ def send_whatsapp_cloud(text: str) -> dict:
         res = _post_json(url, payload, headers={"Authorization": f"Bearer {token}"})
         return {"ok": True, "channel": "whatsapp_cloud", "response": res}
     except Exception as e:
-        return {"ok": False, "channel": "whatsapp_cloud", "error": str(e)}
+        return {"ok": False, "channel": "whatsapp_cloud", "error": redact_secrets(str(e))}
 
 
 def send_alert(title: str, body: str) -> dict:
@@ -147,6 +137,7 @@ def _default_command_handler(text: str) -> str:
 
 
 def _poll_loop(handler: Callable[[str], str]):
+    patch_telegram_ipv4()
     token = get_env("TELEGRAM_BOT_TOKEN")
     allowed_id = str(get_env("TELEGRAM_ALLOWED_CHAT_ID")).strip()
     if not token or not allowed_id:
@@ -167,8 +158,9 @@ def _poll_loop(handler: Callable[[str], str]):
                     continue
                 reply = handler(text)
                 send_telegram(reply, chat_id=allowed_id)
-        except Exception:
-            time.sleep(4)
+        except Exception as exc:
+            _log.warning("Telegram poll error: %s", redact_secrets(str(exc)))
+            _POLL_STOP.wait(4)
 
 
 def start_telegram_bot(handler: Optional[Callable[[str], str]] = None) -> bool:

@@ -875,7 +875,7 @@
         setPanel('GRAPH');
         fetchGraph();
       } else if (key === 'openui') {
-        window.open('[http://127.0.0.1:3000](http://127.0.0.1:3000)', '_blank');
+        window.open('http://127.0.0.1:3000', '_blank', 'noopener,noreferrer');
       } else if (key === 'llama') {
         const status = !state.llamaOnline ? 'OFFLINE' : (state.llamaSleeping ? 'SLEEPING (RAM freed, wakes on first prompt)' : 'ACTIVE in RAM');
         showQuickBanner(`Local AI Engine (:8080)\nStatus: ${status} • Memory: ${(state.procs.llama?.mb || 0).toFixed(0)} MB`, 'LLAMA ENGINE');
@@ -1496,6 +1496,7 @@
           } else if (msg.type === 'open_pdfs') openModuleDrawer('pdfs');
           else if (msg.type === 'open_chat') openChatDrawer();
           else if (msg.type === 'set_panel' && msg.panel) setPanel(msg.panel);
+          window.dispatchEvent(new CustomEvent('jarvis-bridge-msg', { detail: msg }));
         } catch (e) {}
       };
       bridgeWS.onclose = () => {
@@ -2410,21 +2411,12 @@
   }
   document.getElementById('juBtnYT').onclick = loadYT;
 
-  // Listen for bridge spawn_3d / open_briefing push messages independently
-  function watchBridge() {
-    try {
-      const ws = new WebSocket('ws://127.0.0.1:8765');
-      ws.onmessage = (ev) => {
-        try {
-          const m = JSON.parse(ev.data);
-          if (m.type === 'spawn_3d') open3D(m.model || 'roboarm');
-          else if (m.type === 'open_briefing') loadBriefing(false);
-        } catch {}
-      };
-      ws.onclose = () => setTimeout(watchBridge, 4000);
-    } catch { setTimeout(watchBridge, 4000); }
-  }
-  watchBridge();
+  // Reuse the primary bridge WebSocket connection instead of opening a duplicate socket
+  window.addEventListener('jarvis-bridge-msg', (ev) => {
+    const m = ev.detail || {};
+    if (m.type === 'spawn_3d') open3D(m.model || 'roboarm');
+    else if (m.type === 'open_briefing') loadBriefing(false);
+  });
 
   const sp = new URLSearchParams(window.location.search);
   if (sp.get('briefing') === '1') setTimeout(() => loadBriefing(false), 1200);

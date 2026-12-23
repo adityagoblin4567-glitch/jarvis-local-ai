@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jarvis-local-ai"
+version = "0.2.0"
+description = "Local-first Windows 11 AI assistant with Hybrid GraphRAG, Gmail/Calendar/WhatsApp automation, and 3D Hologram HUD."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "requests>=2.31",
+    "psutil>=5.9",
+    "websockets>=13.0",
+    "numpy>=1.26",
+    "fastembed>=0.3",
+    "ddgs>=6.0",
+    "neo4j>=5.0",
+    "Pillow>=10.0",
+    "google-api-python-client>=2.100",
+    "google-auth-httplib2>=0.2",
+    "google-auth-oauthlib>=1.2",
+    "pypdf>=4.0",
+]
+
+[project.optional-dependencies]
+ml = ["torch", "transformers"]
+cloud = ["anthropic", "google-genai"]
+pdf = ["pymupdf", "pdfplumber"]
+voice = ["openwakeword", "onnxruntime", "sounddevice"]
+obs = ["obsws-python"]
+tray = ["pystray"]
+windows = ["pycaw", "comtypes", "pywinauto", "pywin32"]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82"]

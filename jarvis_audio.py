@@ -179,8 +179,8 @@ def set_app_volume(app_match: str, percent: float, mute: Optional[bool] = None) 
     """Match running audio session by case-insensitive substring (e.g. 'valorant', 'brave')."""
     pct = _clamp_pct(percent)
     needle = app_match.strip().lower()
-    if not needle:
-        return {"ok": False, "error": "Empty app name."}
+    if len(needle) < 2:
+        return {"ok": False, "error": "App name must be at least 2 characters."}
     if not IS_WINDOWS:
         return {"ok": False, "error": "Not on Windows."}
 
@@ -199,7 +199,25 @@ def set_app_volume(app_match: str, percent: float, mute: Optional[bool] = None) 
                     changed.append(proc_name)
             except Exception:
                 continue
+        if not changed:
+            return {"ok": False, "matched": [], "volume": pct, "count": 0, "error": f"No active audio session matching '{app_match}'."}
         return {"ok": True, "matched": changed, "volume": pct, "count": len(changed)}
+    except ImportError:
+        return {"ok": False, "error": "Missing pycaw. Run: pip install pycaw comtypes"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def set_master_mute(muted: bool) -> dict:
+    """Mute or unmute master audio without overwriting the user's volume level."""
+    if not IS_WINDOWS:
+        return {"ok": False, "error": "Not on Windows."}
+    try:
+        _ensure_com_init()
+        CLSCTX_ALL, AudioUtilities, IAudioEndpointVolume, _ = _get_pycaw()
+        _, ep = _get_endpoint_volume(AudioUtilities, IAudioEndpointVolume, CLSCTX_ALL)
+        ep.SetMute(int(bool(muted)), None)
+        return {"ok": True, "muted": bool(muted)}
     except ImportError:
         return {"ok": False, "error": "Missing pycaw. Run: pip install pycaw comtypes"}
     except Exception as e:
@@ -231,25 +249,26 @@ def apply_preset(preset_name: str) -> dict:
 
 
 def _valorant_running() -> bool:
-    try:
-        import psutil
-        for p in psutil.process_iter(["name"]):
-            if (p.info.get("name") or "").lower() == "valorant-win64-shipping.exe":
-                return True
-    except Exception:
-        pass
-    return False
+    from jarvis_utils import is_game_running
+    return is_game_running()
 
 
 def _auto_watch_loop(poll_sec: float = 4.0):
     was_running = False
+    saved_master: Optional[int] = None
     while not _WATCH_STOP.is_set():
         running = _valorant_running()
         if running and not was_running:
+            st = get_audio_state()
+            saved_master = st.get("master") if isinstance(st.get("master"), int) else None
             apply_preset("gaming")
         elif not running and was_running:
-            prev = _STATE.get("previous_preset") or "study"
-            apply_preset(prev)
+            prev = _STATE.get("previous_preset")
+            if prev:
+                apply_preset(prev)
+            elif saved_master is not None:
+                set_master_volume(saved_master)
+                saved_master = None
         was_running = running
         _WATCH_STOP.wait(poll_sec)
 

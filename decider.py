@@ -1,9 +1,11 @@
 import os
+import threading
 import torch
 from transformers import pipeline
 
 MODEL_ID = "ai-forever/FRIDA-Decisions-V2-1.8B"
 _decide = None
+_LOCK = threading.Lock()
 
 
 def _get_device():
@@ -15,16 +17,22 @@ def _get_device():
 
 def get_pipeline():
     global _decide
-    if _decide is None:
-        dev = _get_device()
-        print(f"[FRIDA] Loading {MODEL_ID} on device={dev}...")
-        _decide = pipeline(
-            "decision",
-            model=MODEL_ID,
-            trust_remote_code=True,
-            dtype="auto",
-            device=dev,
-        )
+    if _decide is not None:
+        return _decide
+    with _LOCK:
+        if _decide is None:
+            dev = _get_device()
+            kwargs = {
+                "model": MODEL_ID,
+                "trust_remote_code": os.getenv("FRIDA_TRUST_REMOTE_CODE", "true").lower() in ("1", "true", "yes"),
+                "dtype": "auto",
+                "device": dev,
+            }
+            rev = os.getenv("FRIDA_REVISION", "").strip()
+            if rev:
+                kwargs["revision"] = rev
+            print(f"[FRIDA] Loading {MODEL_ID} on device={dev}...")
+            _decide = pipeline("decision", **kwargs)
     return _decide
 
 

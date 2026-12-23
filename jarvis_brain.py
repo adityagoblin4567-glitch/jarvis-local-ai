@@ -6,12 +6,10 @@ import re
 import subprocess
 import textwrap
 import urllib.parse
-import warnings
 import webbrowser
 from datetime import datetime, timedelta
 
 os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
-warnings.filterwarnings("ignore")
 
 import requests
 from transformers import logging as hf_logging
@@ -19,6 +17,9 @@ hf_logging.set_verbosity_error()
 
 from contacts_store import normalize_phone
 from decider import get_pipeline, route
+from jarvis_config import get_bool
+from jarvis_google_auth import get_google_service
+from jarvis_utils import ORDINAL_WORDS, extract_json_object, get_logger
 from jarvis_calendar import create_event, delete_event, list_events, update_event
 from jarvis_briefing import build_briefing, is_briefing_request
 from jarvis_web import is_web_search_request, search_and_answer
@@ -31,12 +32,6 @@ from jarvis_wa_media import (
     start_wa_media_flow,
 )
 from jarvis_inbox import fetch_emails, open_email, reply_to_email, send_email
-from jarvis_router import (
-    dispatch_single_intent,
-    enrich_with_clipboard_context,
-    execute_chained_steps,
-    plan_natural_intent,
-)
 from jarvis_memory import (
     add_memory,
     build_recalled_context,
@@ -77,12 +72,13 @@ from memory_store import (
     sync_contacts,
 )
 
+_log = get_logger("JarvisBrain")
 LLM_URL = os.getenv("LLM_URL", "http://127.0.0.1:8080/v1")
 
-# Set any of these to False for zero-confirmation execution
-CONFIRM_WHATSAPP = False
-CONFIRM_EMAIL = True
-CONFIRM_CALENDAR = True
+# Override any of these in .env (CONFIRM_WHATSAPP / CONFIRM_EMAIL / CONFIRM_CALENDAR)
+CONFIRM_WHATSAPP = get_bool("CONFIRM_WHATSAPP", True)
+CONFIRM_EMAIL = get_bool("CONFIRM_EMAIL", True)
+CONFIRM_CALENDAR = get_bool("CONFIRM_CALENDAR", True)
 
 LAST_EMAILS: list[dict] = []
 LAST_EVENTS: list[dict] = []
@@ -101,7 +97,6 @@ PERSONA = (
 )
 
 
-
 INTERACTIVE_CLI = (
     not any("jarvis_api" in str(a).lower() or "uvicorn" in str(a).lower() for a in sys.argv)
     and bool(sys.stdin and sys.stdin.isatty())
@@ -114,16 +109,30 @@ def _cli_input(prompt: str = "") -> str:
     return input(prompt)
 
 
+def _open_uri(uri: str) -> None:
+    if hasattr(os, "startfile"):
+        os.startfile(uri)  # type: ignore[attr-defined]
+    else:
+        webbrowser.open(uri)
+
+
 def _clean_reply(text: str) -> str:
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
     text = text.replace("<think>", "").replace("</think>", "").strip()
     return text
 
 
-def ask_llm(system: str, user: str, temperature: float = 0.4, max_tokens: int = 512, use_history: bool = False) -> str:
+def ask_llm(
+    system: str,
+    user: str,
+    temperature: float = 0.4,
+    max_tokens: int = 512,
+    use_history: bool = False,
+    recalled_context: str | None = None,
+) -> str:
     sys_prompt = system
     if use_history:
-        recalled = build_recalled_context(user, top_k=4)
+        recalled = recalled_context if recalled_context is not None else build_recalled_context(user, top_k=4)
         if recalled:
             sys_prompt = f"{system}\n\n{recalled}"
     messages = [{"role": "system", "content": sys_prompt}]
@@ -140,7 +149,10 @@ def ask_llm(system: str, user: str, temperature: float = 0.4, max_tokens: int = 
     }
     r = requests.post(f"{LLM_URL}/chat/completions", json=body, timeout=120)
     r.raise_for_status()
-    msg = r.json()["choices"][0]["message"]
+    choices = r.json().get("choices") or []
+    if not choices:
+        return "I drew a blank on that one. Try rephrasing."
+    msg = choices[0].get("message") or {}
     reply = _clean_reply(msg.get("content") or "")
     if not reply and msg.get("reasoning_content"):
         reply = _clean_reply(msg["reasoning_content"])
@@ -433,10 +445,8 @@ def handle_calendar(text: str) -> str:
     )
 
     raw = ask_llm("You convert natural language calendar commands into strict JSON only.", prompt, 0.1, max_tokens=400)
-    try:
-        start, end = raw.find("{"), raw.rfind("}") + 1
-        data = json.loads(raw[start:end])
-    except Exception:
+    data = extract_json_object(raw)
+    if not data:
         return f"Could not parse that calendar request:\n{raw}"
 
     action = (data.get("action") or "list").strip().lower()
@@ -507,6 +517,13 @@ def handle_calendar(text: str) -> str:
         print("--------------------")
 
         if CONFIRM_CALENDAR:
+            if not INTERACTIVE_CLI:
+                slot_desc = "; ".join(s["start_iso"] for s in slots)
+                return (
+                    f"Drafted calendar event (confirmation required in headless mode):\n"
+                    f"- Title: {summary}\n- When: {slot_desc}\n"
+                    "Confirm in CLI or set `CONFIRM_CALENDAR=false` in `.env` to auto-apply."
+                )
             if _cli_input("Add to Google Calendar? (y/n): ").strip().lower() != "y":
                 return "Event cancelled."
 
@@ -563,6 +580,11 @@ def handle_calendar(text: str) -> str:
         print("-----------------------")
 
         if CONFIRM_CALENDAR:
+            if not INTERACTIVE_CLI:
+                return (
+                    f"Prepared update for '{target['summary']}' (confirmation required in headless mode). "
+                    "Confirm in CLI or set `CONFIRM_CALENDAR=false` in `.env` to auto-apply."
+                )
             if _cli_input("Update this event? (y/n): ").strip().lower() != "y":
                 return "Update cancelled."
 
@@ -595,6 +617,11 @@ def handle_calendar(text: str) -> str:
         print("-----------------------")
 
         if CONFIRM_CALENDAR:
+            if not INTERACTIVE_CLI:
+                return (
+                    f"Prepared deletion of '{target['summary']}' ({target['when']}) — confirmation required in headless mode. "
+                    "Confirm in CLI or set `CONFIRM_CALENDAR=false` in `.env` to auto-apply."
+                )
             if _cli_input("Delete this event from Google Calendar? (y/n): ").strip().lower() != "y":
                 return "Deletion cancelled."
 
@@ -620,10 +647,8 @@ def handle_remember(text: str) -> str:
         f"Statement: {text}"
     )
     raw = ask_llm("You extract personal contact facts into strict JSON.", prompt, 0.1)
-    try:
-        start, end = raw.find("{"), raw.rfind("}") + 1
-        data = json.loads(raw[start:end])
-    except Exception:
+    data = extract_json_object(raw)
+    if not data:
         return f"Could not parse that memory:\n{raw}"
 
     contact = (data.get("contact") or "").strip()
@@ -660,19 +685,7 @@ def handle_remember(text: str) -> str:
 
 
 LAST_ACTIVE_EMAIL = None
-
-_ORDINAL_WORDS = {
-    "first": 1, "1st": 1, "one": 1,
-    "second": 2, "2nd": 2, "two": 2,
-    "third": 3, "3rd": 3, "three": 3,
-    "fourth": 4, "4th": 4, "four": 4,
-    "fifth": 5, "5th": 5, "five": 5,
-    "sixth": 6, "6th": 6, "six": 6,
-    "seventh": 7, "7th": 7, "seven": 7,
-    "eighth": 8, "8th": 8, "eight": 8,
-    "ninth": 9, "9th": 9, "nine": 9,
-    "tenth": 10, "10th": 10, "ten": 10,
-}
+_ORDINAL_WORDS = ORDINAL_WORDS
 
 
 def _extract_email_index(text: str) -> int | None:
@@ -915,7 +928,7 @@ def handle_inbox(text: str) -> str:
     lines = [f"{prefix}**{heading}** ([Open Gmail](https://mail.google.com/mail/u/0/#inbox))"]
     for i, m in enumerate(emails[:8], 1):
         tag = "[UNREAD] " if m["is_unread"] else ""
-        lines.append(f"{i}. {tag}**{m['sender_name']}** ? {m['subject']}")
+        lines.append(f"{i}. {tag}**{m['sender_name']}** - {m['subject']}")
     lines.append(
         "\n_(Say 'read the 3rd email' to read here, 'open the 3rd email' to open it in Gmail, or 'open gmail in browser'.)_"
     )
@@ -944,6 +957,12 @@ def handle_email_reply(text: str) -> str:
     subj = target["subject"] if target["subject"].lower().startswith("re:") else f"Re: {target['subject']}"
     print(f"\n--- GMAIL REPLY ---\nTo: {target['reply_email']}\nSubject: {subj}\n\n{reply_body}\n-------------------")
     if CONFIRM_EMAIL:
+        if not INTERACTIVE_CLI:
+            return (
+                f"**Drafted Reply** (confirmation required in headless mode):\n"
+                f"**To:** {target['reply_email']}\n**Subject:** {subj}\n\n{reply_body}\n\n"
+                "_(Confirm in CLI or set `CONFIRM_EMAIL=false` in `.env` to auto-send.)_"
+            )
         if _cli_input("Send this reply now? (y/n): ").strip().lower() != "y":
             return "Reply cancelled."
 
@@ -962,10 +981,8 @@ def handle_email_send(text: str) -> str:
         f"Request: {text}"
     )
     raw = ask_llm("You draft clear, polite emails and output strict JSON only.", prompt, 0.2)
-    try:
-        start, end = raw.find("{"), raw.rfind("}") + 1
-        data = json.loads(raw[start:end])
-    except Exception:
+    data = extract_json_object(raw)
+    if not data:
         return f"Draft:\n{raw}"
 
     to = (data.get("to") or "").strip()
@@ -988,6 +1005,12 @@ def handle_email_send(text: str) -> str:
     body = (data.get("body") or "").strip()
     print(f"\n--- GMAIL SEND ---\nTo: {to}\nSubject: {subj}\n\n{body}\n------------------")
     if CONFIRM_EMAIL:
+        if not INTERACTIVE_CLI:
+            return (
+                f"**Drafted Email** (confirmation required in headless mode):\n"
+                f"**To:** {to}\n**Subject:** {subj}\n\n{body}\n\n"
+                "_(Confirm in CLI or set `CONFIRM_EMAIL=false` in `.env` to auto-send.)_"
+            )
         if _cli_input("Send this email now via Gmail? (y/n): ").strip().lower() != "y":
             return "Email cancelled."
 
@@ -1032,7 +1055,7 @@ def handle_whatsapp(text: str) -> str:
     has_send_word = any(w in low for w in ("send", "sent", "message", "text", "tell", "say", "msg", "write", "draft"))
 
     if "open" in low and not has_send_word and not raw_phone:
-        os.startfile("whatsapp:")
+        _open_uri("whatsapp:")
         return "Opened WhatsApp."
 
     if has_send_word and looks_like_wa_media_request(text):
@@ -1048,7 +1071,7 @@ def handle_whatsapp(text: str) -> str:
     recent_ctx = "\n".join(f"{m['role']}: {m['content']}" for m in CHAT_HISTORY[-4:])
     prompt = (
         "Extract the WhatsApp recipient and message. Return ONLY valid JSON with keys "
-        '"contact" (person name or relation like mummy/dad, or empty string if none), '
+        '"contact" (person name or relation like mom/dad, or empty string if none), '
         '"phone" (digits only if a number is given, else empty string), '
         'and "message" (the exact text to send; if user says "send it" or "send that", use the drafted message from recent context, else empty string).\n'
         f"Recent context:\n{recent_ctx}\n"
@@ -1056,10 +1079,8 @@ def handle_whatsapp(text: str) -> str:
         f"Request: {text}"
     )
     raw = ask_llm("You extract WhatsApp recipient and message text as strict JSON.", prompt, 0.1)
-    try:
-        start, end = raw.find("{"), raw.rfind("}") + 1
-        data = json.loads(raw[start:end])
-    except Exception:
+    data = extract_json_object(raw)
+    if not data:
         return f"Could not parse WhatsApp draft:\n{raw}"
 
     name = (data.get("contact") or "").strip()
@@ -1098,11 +1119,17 @@ def handle_whatsapp(text: str) -> str:
         return "Tell me who to send the WhatsApp message to."
 
     if not msg:
-        os.startfile(f"whatsapp://send?phone={phone}")
+        _open_uri(f"whatsapp://send?phone={phone}")
         return f"Opened chat with {label} (no message text was provided)."
 
     print(f"\n--- WHATSAPP ---\nTo: {label} ({phone})\nMessage: {msg}\n----------------")
     if CONFIRM_WHATSAPP:
+        if not INTERACTIVE_CLI:
+            return (
+                f"**Drafted WhatsApp Message** (confirmation required in headless mode):\n"
+                f"**To:** {label} ({phone})\n**Message:** {msg}\n\n"
+                "_(Confirm in CLI or set `CONFIRM_WHATSAPP=false` in `.env` to auto-send.)_"
+            )
         if _cli_input("Send now? (y/n): ").strip().lower() != "y":
             return "Message cancelled."
 
@@ -1196,10 +1223,8 @@ def handle_pc(text: str) -> str:
         f"User request: {text}"
     )
     raw = ask_llm("You convert Windows PC and file commands into strict JSON only.", prompt, 0.1, max_tokens=220)
-    try:
-        start, end = raw.find("{"), raw.rfind("}") + 1
-        data = json.loads(raw[start:end])
-    except Exception:
+    data = extract_json_object(raw)
+    if not data:
         return f"Could not parse that PC command:\n{raw}"
 
     action = (data.get("action") or "find_file").strip().lower()
@@ -1317,10 +1342,8 @@ def handle_memory(text: str) -> str:
         0.1,
         max_tokens=360,
     )
-    try:
-        start, end = raw.find("{"), raw.rfind("}") + 1
-        data = json.loads(raw[start:end])
-    except Exception:
+    data = extract_json_object(raw)
+    if not data:
         return f"Could not parse that memory command:\n{raw}"
 
     action = (data.get("action") or "recall").strip().lower()
@@ -1334,6 +1357,8 @@ def handle_memory(text: str) -> str:
         if not content:
             return "Tell me what fact or note you want me to remember."
         res = add_memory(content, category=category, tags=tags)
+        if res.get("status") == "updated" and res.get("id") is not None:
+            delete_memory_links(res["id"])
         linked = upsert_triples(triples, memory_id=res.get("id"))
         verb = "Updated existing memory" if res.get("status") == "updated" else "Saved to long-term memory"
         graph_note = f" + {linked} Neo4j link(s)" if linked else ""
@@ -1421,7 +1446,6 @@ def handle_open_email(text: str) -> str:
             return f"Could not fetch emails from Gmail: {e}"
 
     # Case A: "open email #2" / "open the 2nd email" / "open second email"
-    ordinals = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5}
     idx = None
     m_num = re.search(r"(?:e-?mail|mail|message|thread)\s*#?\s*(\d+)\b", low)
     if m_num:
@@ -1431,8 +1455,8 @@ def handle_open_email(text: str) -> str:
         if m_ord:
             idx = int(m_ord.group(1))
         else:
-            for word, val in ordinals.items():
-                if re.search(rf"\b{word}\s+(?:e-?mail|mail|message|thread)\b", low):
+            for word, val in ORDINAL_WORDS.items():
+                if word in ("first", "second", "third", "fourth", "fifth") and re.search(rf"\b{word}\s+(?:e-?mail|mail|message|thread)\b", low):
                     idx = val
                     break
     if idx is not None:
@@ -1479,12 +1503,13 @@ def handle_open_email(text: str) -> str:
     return f"Opened latest email: '{target.get('subject', '(no subject)')}' from {(target.get('sender_name') or target.get('from_raw') or target.get('sender_email') or target.get('from') or 'unknown')}\n{url}"
 
 
-
 LAST_YT_RESULTS: list[dict] = []
 
 
 def _minimize_hud_window() -> None:
-    """Minimize the Jarvis HUD window (Edge/Chrome app or browser tab titled Jarvis)."""
+    """Minimize only the Jarvis HUD / Hologram window (avoid minimizing unrelated browser tabs)."""
+    if os.name != "nt":
+        return
     try:
         import ctypes
         user32 = ctypes.windll.user32
@@ -1498,28 +1523,29 @@ def _minimize_hud_window() -> None:
                     buf = ctypes.create_unicode_buffer(length + 1)
                     user32.GetWindowTextW(hwnd, buf, length + 1)
                     title = buf.value.lower()
-                    if "jarvis" in title and "powershell" not in title and "code" not in title:
+                    if any(k in title for k in ("jarvis hud", "jarvis hologram", "hologram workbench")):
                         user32.ShowWindow(hwnd, SW_MINIMIZE)
             return True
 
         user32.EnumWindows(WNDENUMPROC(_cb), 0)
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.debug("HUD minimize skipped: %s", exc)
 
 
 def _yt_search_videos(query: str, max_results: int = 5, order: str = "relevance") -> list[dict]:
-    """Search YouTube via youtube_token.json if available, else scrape basic watch links."""
-    import html as _html, os, urllib.parse, urllib.request
+    """Search YouTube via youtube_token.json (persisting refreshed tokens) or watch-link fallback."""
+    import html as _html
+    import urllib.request
     token_path = os.path.join(os.path.dirname(__file__), "youtube_token.json")
     if os.path.exists(token_path):
         try:
-            from google.oauth2.credentials import Credentials
-            from google.auth.transport.requests import Request
-            from googleapiclient.discovery import build
-            creds = Credentials.from_authorized_user_file(token_path)
-            if creds and creds.expired and creds.refresh_token:
-                creds.refresh(Request())
-            yt = build("youtube", "v3", credentials=creds)
+            yt = get_google_service(
+                "youtube",
+                "v3",
+                token_path=token_path,
+                scopes=("https://www.googleapis.com/auth/youtube.readonly",),
+                allow_interactive=False,
+            )
 
             channel_id = None
             if order == "date":
@@ -1548,8 +1574,8 @@ def _yt_search_videos(query: str, max_results: int = 5, order: str = "relevance"
                     })
             if items:
                 return items
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.debug("YouTube API search fallback: %s", exc)
 
     try:
         search_url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}"
@@ -1561,30 +1587,38 @@ def _yt_search_videos(query: str, max_results: int = 5, order: str = "relevance"
                 seen.append(vid)
             if len(seen) >= max_results:
                 break
-        return [{"id": v, "title": f"Video #{i+1}", "channel": "", "url": f"https://www.youtube.com/watch?v={v}"} for i, v in enumerate(seen)]
-    except Exception:
+        return [{"id": v, "title": f"Video #{i + 1}", "channel": "", "url": f"https://www.youtube.com/watch?v={v}"} for i, v in enumerate(seen)]
+    except Exception as exc:
+        _log.debug("YouTube HTML search failed: %s", exc)
         return []
+
 
 def _is_youtube_request(text: str) -> bool:
     low = text.lower().strip()
+    if re.search(r"\b(?:remember|email|gmail|inbox|calendar|whatsapp)\b", low):
+        return False
+    if re.search(r"\.(?:mp4|mkv|mov|avi|webm)\b", low):
+        return False
     if re.search(r"\b(?:youtube|yt)\b", low):
         return True
     if re.search(r"\b(?:video|videos|channel|youtuber|creator)\b", low) and re.search(
         r"\b(?:play|open|watch|latest|newest|last|first|second|third|fourth|fifth|\d+(?:st|nd|rd|th))\b", low
     ):
         return True
-    if re.search(r"\b(?:play|open|watch)\s+(?:the\s+)?(?:(?:first|second|third|fourth|fifth|\d+(?:st|nd|rd|th))|video\s*#?\d+)\b", low):
+    if LAST_YT_RESULTS and re.search(
+        r"\b(?:play|open|watch)\s+(?:the\s+)?(?:(?:first|second|third|fourth|fifth|\d+(?:st|nd|rd|th))|video\s*#?\d+)\b",
+        low,
+    ):
         return True
     return False
 
+
 def handle_youtube(text: str) -> str:
     global LAST_YT_RESULTS
-    import urllib.parse
 
     low = text.lower().strip()
 
     # Case 1: "play the 1st video" / "play 2nd video" / "play video #3"
-    ordinals = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5}
     idx = None
     m_num = re.search(r"\bvideo\s*#?\s*(\d+)\b", low)
     if m_num:
@@ -1594,8 +1628,8 @@ def handle_youtube(text: str) -> str:
         if m_ord:
             idx = int(m_ord.group(1))
         else:
-            for word, val in ordinals.items():
-                if re.search(rf"\b{word}\b", low):
+            for word, val in ORDINAL_WORDS.items():
+                if word in ("first", "second", "third", "fourth", "fifth") and re.search(rf"\b{word}\b", low):
                     idx = val
                     break
     if idx is not None and not re.search(r"\b(?:latest|newest|search)\b", low):
@@ -1608,10 +1642,10 @@ def handle_youtube(text: str) -> str:
             return f"Playing video #{idx}: '{v['title']}'\n{v['url']}"
         return f"I only have {len(LAST_YT_RESULTS)} videos loaded from the last search."
 
-    # Case 2: "play latest video of <creator>" OR "play <creator> latest video"
+    # Case 2: "play latest video of <creator>" OR "play <creator>'s latest video"
     creator = ""
     m_latest_1 = re.search(r"(?:latest|newest|last)\s+video\s+(?:of|by|from)\s+(.+)$", text.strip(), re.I)
-    m_latest_2 = re.search(r"(?:play|watch|open)?\s*(?:the\s+)?(.+?)\s+(?:latest|newest|last)\s+video\b", text.strip(), re.I)
+    m_latest_2 = re.search(r"^(?:play|watch|open)\s+(?:the\s+)?(.+?)(?:'s)?\s+(?:latest|newest|last)\s+video\b", text.strip(), re.I)
     if m_latest_1:
         creator = m_latest_1.group(1)
     elif m_latest_2:
@@ -1632,7 +1666,7 @@ def handle_youtube(text: str) -> str:
         webbrowser.open(url)
         return f"Opened YouTube search for '{creator}'.\n{url}"
 
-    # Case 3: Extract any search topic (even casual phrasing like "yt souL zeref" or "play lofi on yt")
+    # Case 3: Extract any search topic
     cleaned = re.sub(
         r"\b(?:open|launch|go\s+to|search|find|look\s+up|show|play|watch|on|in|for|about|and|the|a|youtube|yt|video|videos)\b",
         " ",
@@ -1661,17 +1695,13 @@ def handle_youtube(text: str) -> str:
     webbrowser.open(url)
     return f"Minimized HUD & opened YouTube.\n{url}"
 
+
 def handle(text: str, images: list[str] | None = None) -> str:
     text = _normalize_remember_typos(text)
-    low = text.lower()
+    low = text.lower().strip()
 
-    if _is_youtube_request(text):
-        print("[Router] intent=youtube")
-        reply = handle_youtube(text)
-        _remember_turn(text, reply)
-        return reply
     if images:
-        print(f"[Router] intent=vision_upload ({len(images)} image(s))")
+        _log.info("intent=vision_upload (%d image(s))", len(images))
         reply = handle_vision_request(text, images=images)
         _remember_turn(f"[Image] {text}", reply)
         return reply
@@ -1683,17 +1713,17 @@ def handle(text: str, images: list[str] | None = None) -> str:
             record_usage_fn=record_usage,
         )
         if pending_reply is not None:
-            print("[Router] intent=whatsapp_media_confirm")
+            _log.info("intent=whatsapp_media_confirm")
             _remember_turn(text, pending_reply)
             return pending_reply
 
-    if re.match(r"^(?:clear|reset|wipe)\s+(?:the\s+|my\s+)?(?:chat\s+history|conversation\s+history|session\s+history)", low):
+    if re.match(r"^(?:clear|reset|wipe)\s+(?:the\s+|my\s+)?(?:chat\s+history|conversation\s+history|session\s+history)$", low):
         CHAT_HISTORY.clear()
         deleted = clear_chat_history()
         return f"Cleared persistent chat history ({deleted} saved messages removed). Long-term memories remain intact."
 
     if _is_semantic_memory_request(text):
-        print("[Router] intent=memory")
+        _log.info("intent=memory")
         reply = handle_memory(text)
         _remember_turn(text, reply)
         return reply
@@ -1704,69 +1734,73 @@ def handle(text: str, images: list[str] | None = None) -> str:
         return reply
 
     if is_briefing_request(text):
-        print("[Router] intent=briefing")
+        _log.info("intent=briefing")
         reply = handle_briefing(text)
         _remember_turn(text, reply)
         return reply
 
     if _is_open_email_request(text):
-        print("[Router] intent=open_email")
+        _log.info("intent=open_email")
         reply = handle_open_email(text)
         _remember_turn(text, reply)
         return reply
 
     if _is_gmail_request(text):
-        print("[Router] intent=gmail")
+        _log.info("intent=gmail")
         reply = handle_inbox(text)
         _remember_turn(text, reply)
         return reply
 
     if _is_calendar_request(text):
-        print("[Router] intent=calendar")
+        _log.info("intent=calendar")
         reply = handle_calendar(text)
         _remember_turn(text, reply)
         return reply
 
+    if _is_youtube_request(text):
+        _log.info("intent=youtube")
+        reply = handle_youtube(text)
+        _remember_turn(text, reply)
+        return reply
+
     if is_vision_screen_request(text):
-        print("[Router] intent=vision_screen")
+        _log.info("intent=vision_screen")
         reply = handle_vision_request(text)
         _remember_turn(text, reply)
         return reply
 
     if is_pdf_request(text):
-        print("[Router] intent=pdf_rag")
+        _log.info("intent=pdf_rag")
         reply = handle_pdf_request(text, last_files=LAST_FILES)
         _remember_turn(text, reply)
         return reply
 
     if is_web_search_request(text):
-        print("[Router] intent=web_search")
+        _log.info("intent=web_search")
         reply = handle_search(text)
         _remember_turn(text, reply)
         return reply
 
     if _is_pc_request(text):
-        print("[Router] intent=pc")
+        _log.info("intent=pc")
         reply = handle_pc(text)
         _remember_turn(text, reply)
         return reply
 
-    # If long-term memory or Neo4j has a match and the user isn't explicitly asking for mail/calendar/messages,
-    # answer directly with recalled context instead of letting FRIDA guess an unrelated tool.
+    # Compute recalled context once and reuse it inside ask_llm
     has_tool_cue = bool(re.search(r"\b(gmail|e-?mail|inbox|unread|whatsapp|calendar|schedule|meeting|event|weather|news)\b", low))
-    if not has_tool_cue and build_recalled_context(text, top_k=3):
-        print("[Router] intent=memory_recall_chat")
-        reply = ask_llm(PERSONA, text, use_history=True)
+    recalled_ctx = "" if has_tool_cue else build_recalled_context(text, top_k=3)
+    if recalled_ctx:
+        _log.info("intent=memory_recall_chat")
+        reply = ask_llm(PERSONA, text, use_history=True, recalled_context=recalled_ctx)
         _remember_turn(text, reply, extract_facts=True)
         return reply
 
     intent, conf = route(text)
-    print(f"[FRIDA] intent={intent} (conf={conf:.2f})")
+    _log.info("[FRIDA] intent=%s (conf=%.2f)", intent, conf)
 
     has_mail_cue = bool(re.search(r"\b(gmail|e-?mail|inbox|mail|mails|unread|subject|sent|reply)\b", low))
-    if intent == "calendar":
-        reply = handle_calendar(text)
-    elif intent == "inbox" and has_mail_cue:
+    if intent == "inbox" and has_mail_cue:
         reply = handle_inbox(text)
     elif intent == "email" and has_mail_cue:
         reply = handle_email(text)
@@ -1775,9 +1809,9 @@ def handle(text: str, images: list[str] | None = None) -> str:
     elif intent == "search":
         reply = handle_search(text)
     elif intent == "hologram":
-        reply = "Hologram bridge not wired yet - we can connect hologram.html + jarvis_bridge.py next."
+        reply = "Open the 3D Hologram Lab at http://127.0.0.1:8096/hud/3d (or say 'open 3d lab' in the HUD)."
     else:
-        reply = ask_llm(PERSONA, text, use_history=True)
+        reply = ask_llm(PERSONA, text, use_history=True, recalled_context="")
         _remember_turn(text, reply, extract_facts=True)
         return reply
 

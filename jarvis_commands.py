@@ -47,11 +47,40 @@ def _clean_msg(raw: str) -> str:
 
 
 def _is_question_not_command(low: str) -> bool:
-    if re.match(r"^(?:how\s+(?:do|to|can)|what\s+(?:is|are|does)|why\s+(?:is|does|do)|explain|write\s+(?:a\s+)?(?:code|script|program)|compare|define)\b", low):
+    if re.match(
+        r"^(?:how\s+(?:do|to|can)|what\s+(?:is|are|does)|why\s+(?:is|does|do)|"
+        r"should\s+i|can\s+i|where\s+is|when\s+is|remind\s+me\s+to|"
+        r"explain|write\s+(?:a\s+)?(?:code|script|program)|compare|define)\b",
+        low,
+    ):
         if re.search(r"\b(calendar|schedule|classes|briefing|emails?|inbox|events?)\b", low):
             return False
         return True
     return False
+
+
+def _default_auto_send() -> bool:
+    from jarvis_config import get_bool
+    return get_bool("JARVIS_AUTO_SEND_WHATSAPP", False)
+
+
+def _fmt_phone(raw_phone: str) -> str:
+    p = (raw_phone or "").strip()
+    if not p:
+        return ""
+    return p if p.startswith("+") else f"+{p}"
+
+
+def _extract_auto_send(text: str) -> tuple[str, bool]:
+    """Strip explicit draft/preview prefix and decide auto_send without scanning message bodies."""
+    t = text.strip()
+    if re.match(r"^(?:draft|preview|don'?t\s+send|do\s+not\s+send)\b", t, flags=re.I):
+        t = re.sub(r"^(?:draft\s+(?:a\s+)?|preview\s+|don'?t\s+send\s+|do\s+not\s+send\s+)", "", t, flags=re.I).strip()
+        return t, False
+    if re.search(r"\b(?:as\s+a?\s*draft|don'?t\s+auto[\s-]?send)\s*[.!?]*$", t, flags=re.I):
+        t = re.sub(r"\s+\b(?:as\s+a?\s*draft|don'?t\s+auto[\s-]?send)\s*[.!?]*$", "", t, flags=re.I).strip()
+        return t, False
+    return t, _default_auto_send()
 
 
 def _extract_caption(text: str) -> tuple[str, str]:
@@ -65,16 +94,11 @@ def _extract_caption(text: str) -> tuple[str, str]:
 def parse_whatsapp_media(text: str) -> Optional[Dict[str, Any]]:
     """Parse WhatsApp video / PDF / image / document / live screenshot commands."""
     t = _strip_wake_prefix(text)
-    low = t.lower()
-
-    auto_send = not bool(re.search(r"\b(?:draft|don'?t\s+send|do\s+not\s+send|preview)\b", low))
-    t_work = re.sub(r"^(?:draft\s+(?:a\s+)?)", "", t, flags=re.I).strip()
+    t_work, auto_send = _extract_auto_send(t)
     t_work, caption = _extract_caption(t_work)
     low_w = t_work.lower()
 
     # 0. Staged ("+ PICK FILE") File:
-    # "send this to mummy on whatsapp", "send this to mummy", "send it to rahul",
-    # "send this file to mummy", "share this with mummy on whatsapp", "send the selected file to mummy"
     m_staged = re.match(
         r"^(?:send|share|forward|whatsapp)\s+(?:the\s+|my\s+)?(this|it|that|this\s+(?:file|pdf|video|clip|image|photo|pic|picture|document|doc|attachment|one)|that\s+(?:file|pdf|video|image|photo|document|doc)|(?:selected|picked|chosen|attached|uploaded)\s+(?:file|pdf|video|image|photo|document|doc|one))\s+(?:to|with)\s+(.+?)(?:\s+(?:on|via|in)\s+whatsapp)?[.!?]*$",
         t_work, flags=re.I,
@@ -92,14 +116,13 @@ def parse_whatsapp_media(text: str) -> Optional[Dict[str, Any]]:
                 "auto_send": auto_send,
             }
 
-    # Also catch incomplete "send this" / "send this on whatsapp"
     if re.fullmatch(
         r"(?:send|share)\s+(?:the\s+|my\s+)?(?:this|it|this\s+file|selected\s+file|picked\s+file)(?:\s+(?:on|via|in)\s+whatsapp)?[.!?]*",
         low_w,
     ):
         return {"incomplete": True, "sample": t_work, "use_staged": True}
 
-    # A. Live Screenshot: "take a screenshot and send to mummy", "send screenshot to mummy", "send my screen to rahul"
+    # A. Live Screenshot
     m_scr = re.match(
         r"^(?:take\s+(?:a\s+)?screenshot\s+(?:and\s+)?(?:send|share)(?:\s+it)?\s+to|screenshot\s+(?:and\s+)?(?:send|share)(?:\s+it)?\s+to|(?:send|share)\s+(?:a\s+|my\s+)?(?:live\s+)?(?:screenshot|screen\s*shot|screen)\s+to)\s+(.+?)(?:\s+(?:on|via|in)\s+whatsapp)?[.!?]*$",
         t_work, flags=re.I,
@@ -116,8 +139,7 @@ def parse_whatsapp_media(text: str) -> Optional[Dict[str, Any]]:
                 "auto_send": auto_send,
             }
 
-    # B. Explicit local file path or filename with extension:
-    # "send notes.pdf to mummy", "send C:\Users\HP\Downloads\clip.mp4 to rahul on whatsapp"
+    # B. Explicit local file path or filename with extension (e.g. "send notes.pdf to rahul on whatsapp")
     m_ext = re.match(
         r"^(?:send|share|whatsapp)\s+(?:the\s+|my\s+|file\s+|pdf\s+|video\s+|image\s+)?(.+?\.(?:pdf|mp4|mkv|mov|avi|webm|png|jpg|jpeg|webp|gif|docx|doc|pptx|xlsx|txt|csv|zip))\s+to\s+(.+?)(?:\s+(?:on|via|in)\s+whatsapp)?[.!?]*$",
         t_work, flags=re.I,
@@ -136,9 +158,7 @@ def parse_whatsapp_media(text: str) -> Optional[Dict[str, Any]]:
                 "auto_send": auto_send,
             }
 
-    # C. Typed media commands (latest OR named):
-    # "send latest video to mummy", "send last pdf to rahul", "send latest screenshot to mummy",
-    # "send pdf fourier to mummy", "send video valorant clip to rahul", "send this file to mummy"
+    # C. Typed media commands (latest OR named)
     m_typed = re.match(
         r"^(?:send|share|whatsapp)\s+(?:the\s+|my\s+|a\s+|an\s+)?(.+?)\s+to\s+(.+?)(?:\s+(?:on|via|in)\s+whatsapp)?[.!?]*$",
         t_work, flags=re.I,
@@ -176,7 +196,7 @@ def parse_whatsapp_media(text: str) -> Optional[Dict[str, Any]]:
                 "auto_send": auto_send,
             }
 
-    # D. Incomplete screenshot/media request ("take a screenshot and send on whatsapp" / "send latest pdf")
+    # D. Incomplete screenshot/media request
     if re.match(r"^(?:take\s+(?:a\s+)?screenshot\s+and\s+send|send\s+(?:a\s+|my\s+)?(?:screenshot|latest\s+(?:pdf|video|image|screenshot|file)))(?:\s+on\s+whatsapp)?[.!?]*$", low_w):
         return {"incomplete": True, "sample": t_work}
 
@@ -186,10 +206,12 @@ def parse_whatsapp_media(text: str) -> Optional[Dict[str, Any]]:
 def parse_whatsapp_message(text: str) -> Optional[Dict[str, Any]]:
     """Parse natural WhatsApp text messaging commands into {contact, message, auto_send}."""
     t = _strip_wake_prefix(text)
-    low = t.lower()
+    t_work, auto_send = _extract_auto_send(t)
+    low = t_work.lower()
 
-    auto_send = not bool(re.search(r"\b(?:draft|don'?t\s+send|do\s+not\s+send|preview)\b", low))
-    t_work = re.sub(r"^(?:draft\s+(?:a\s+)?)", "", t, flags=re.I).strip()
+    # Never hijack email/calendar commands as WhatsApp messages
+    if re.search(r"\b(?:e-?mail|gmail|mail|calendar|invite|meeting)\b", low) and "whatsapp" not in low:
+        return None
 
     m = re.match(
         r"^(?:send|drop)\s+(?:a\s+)?(?:whatsapp\s+)?(?:message|msg|text)\s+to\s+(.+?)\s+(?:saying|that|:|-)\s+(.+)$",
@@ -201,8 +223,9 @@ def parse_whatsapp_message(text: str) -> Optional[Dict[str, Any]]:
         if contact and msg:
             return {"contact": contact, "message": msg, "auto_send": auto_send}
 
+    # Require explicit WhatsApp cue for generic "send <anything> to <contact>"
     m = re.match(
-        r"^send\s+(.+?)\s+to\s+([a-zA-Z0-9_+.\-\s]{1,42}?)(?:\s+(?:on|via|in)\s+whatsapp)?[.!?]*$",
+        r"^send\s+(.+?)\s+to\s+([a-zA-Z0-9_+.\-\s]{1,42}?)\s+(?:on|via|in)\s+whatsapp[.!?]*$",
         t_work, flags=re.I,
     )
     if m:
@@ -211,7 +234,6 @@ def parse_whatsapp_message(text: str) -> Optional[Dict[str, Any]]:
         if not re.fullmatch(r"(?:a\s+)?(?:whatsapp\s+)?(?:message|msg|text)", raw_msg, flags=re.I):
             contact = _clean_contact(raw_contact)
             msg = _clean_msg(raw_msg)
-            msg = re.sub(r"\s+(?:on|via|in)\s+whatsapp$", "", msg, flags=re.I).strip()
             if contact and msg:
                 return {"contact": contact, "message": msg, "auto_send": auto_send}
 
@@ -255,6 +277,9 @@ def parse_whatsapp_call(text: str) -> Optional[Dict[str, Any]]:
     low = t.lower()
     if "ring light" in low or "brightness" in low:
         return None
+    # Require an explicit WhatsApp, voice, or video call cue so "call back X" never auto-dials
+    if not re.search(r"\b(?:whatsapp|video|voice|audio)\b", low):
+        return None
     m = re.match(
         r"^(?:whatsapp\s+)?(?:make\s+a\s+|start\s+a\s+|place\s+a\s+|do\s+a\s+|put\s+a\s+)?(?:(?:call|dial)\s+)?(video|voice|audio)?\s*(?:call|dial)(?:\s+(?:to|with))?\s+(.+?)(?:\s+(?:on|via|in)\s+whatsapp)?[.!?]*$",
         t, flags=re.I,
@@ -263,7 +288,7 @@ def parse_whatsapp_call(text: str) -> Optional[Dict[str, Any]]:
         return None
     mode_word = (m.group(1) or "").strip().lower()
     raw_contact = m.group(2).strip()
-    video = (mode_word == "video")
+    video = mode_word == "video"
     if re.search(r"^(?:video\s+(?:call\s+)?(?:to\s+|with\s+)?)", raw_contact, flags=re.I):
         video = True
         raw_contact = re.sub(r"^(?:video\s+(?:call\s+)?(?:to\s+|with\s+)?)", "", raw_contact, flags=re.I).strip()
@@ -280,16 +305,15 @@ def parse_whatsapp_call(text: str) -> Optional[Dict[str, Any]]:
         return None
     return {"contact": contact, "video": video}
 
+
 def _reply(ok: bool, text: str, action: str, data: Optional[dict] = None, ui_action: Optional[dict] = None) -> Dict[str, Any]:
     out: Dict[str, Any] = {
         "handled": True,
         "ok": ok,
         "provider": "jarvis-command",
         "action": action,
-        "answer": text,
         "reply": text,
-        "text": text,
-        "sources": [],
+        "citations": [],
     }
     if data is not None:
         out["data"] = data
@@ -327,12 +351,12 @@ def try_execute(prompt: str, provider: str = "auto") -> Dict[str, Any]:
             if wa_media.get("use_staged"):
                 return _reply(
                     True,
-                    'Who should I send the selected file to? Say or type: "send this to mummy on whatsapp"',
+                    'Who should I send the selected file to? Say or type: "send this to mom on whatsapp"',
                     "whatsapp_media_need_contact",
                 )
             return _reply(
                 True,
-                'Who should I send that to on WhatsApp? Try: "send screenshot to mummy" or "send latest pdf to rahul"',
+                'Who should I send that to on WhatsApp? Try: "send screenshot to mom" or "send latest pdf to rahul"',
                 "whatsapp_media_need_contact",
             )
         try:
@@ -355,7 +379,7 @@ def try_execute(prompt: str, provider: str = "auto") -> Dict[str, Any]:
                 if r.get("sent"):
                     msg_out = f"Sent {fname} ({smb} MB) to {cname} on WhatsApp."
                 else:
-                    msg_out = r.get("note") or f"Attached {fname} for {cname} in WhatsApp."
+                    msg_out = r.get("note") or f"Attached {fname} for {cname} in WhatsApp (review before sending)."
                 res = _reply(True, msg_out, "whatsapp_send_media", data=r)
             else:
                 res = _reply(False, f"WhatsApp file send failed: {r.get('error', 'Unknown error')}", "whatsapp_send_media", data=r)
@@ -370,7 +394,7 @@ def try_execute(prompt: str, provider: str = "auto") -> Dict[str, Any]:
                 sample = wa_msg.get("sample_message", "hi")
                 return _reply(
                     True,
-                    f'Who should I send "{sample}" to on WhatsApp? Try: send {sample} to mummy',
+                    f'Who should I send "{sample}" to on WhatsApp? Try: send {sample} to mom on whatsapp',
                     "whatsapp_send_need_contact",
                 )
             try:
@@ -384,34 +408,39 @@ def try_execute(prompt: str, provider: str = "auto") -> Dict[str, Any]:
                 if r.get("ok"):
                     sel = r.get("selected") or {}
                     cname = sel.get("name") or wa_msg["contact"]
-                    cphone = sel.get("phone") or ""
+                    cphone = _fmt_phone(sel.get("phone") or "")
+                    phone_tag = f" ({cphone})" if cphone else ""
                     if r.get("sent"):
-                        msg_out = f'Sent WhatsApp message to {cname} (+{cphone}): "{wa_msg["message"]}"'
+                        msg_out = f'Sent WhatsApp message to {cname}{phone_tag}: "{wa_msg["message"]}"'
                     else:
-                        msg_out = f'Opened WhatsApp chat for {cname} (+{cphone}) with "{wa_msg["message"]}" pre-filled. {r.get("note", "")}'.strip()
+                        msg_out = f'Opened WhatsApp chat for {cname}{phone_tag} with "{wa_msg["message"]}" pre-filled. {r.get("note", "")}'.strip()
                     res = _reply(True, msg_out, "whatsapp_send", data=r)
                 else:
                     res = _reply(False, f"WhatsApp message failed: {r.get('error', 'Unknown error')}", "whatsapp_send", data=r)
             except Exception as e:
                 res = _reply(False, f"WhatsApp message error: {e}", "whatsapp_send")
 
-    # 3. WhatsApp Call
+    # 3. WhatsApp Call (defaults to dry_run unless JARVIS_AUTO_CALL_WHATSAPP=true)
     if res is None:
         wa_call = parse_whatsapp_call(t)
         if wa_call is not None:
             try:
                 import jarvis_whatsapp_call
+                from jarvis_config import get_bool
+                auto_call = get_bool("JARVIS_AUTO_CALL_WHATSAPP", False)
                 r = jarvis_whatsapp_call.place_call(
                     contact_query=wa_call["contact"],
                     video=wa_call["video"],
-                    dry_run=False,
+                    dry_run=not auto_call,
                 )
                 sel = r.get("selected") or {}
                 cname = sel.get("name") or wa_call["contact"]
-                cphone = sel.get("phone") or ""
+                cphone = _fmt_phone(sel.get("phone") or "")
+                phone_tag = f" ({cphone})" if cphone else ""
                 kind = "video call" if wa_call["video"] else "voice call"
                 if r.get("ok"):
-                    res = _reply(True, f"Starting WhatsApp {kind} with {cname} (+{cphone})...", "whatsapp_call", data=r)
+                    verb = "Starting" if auto_call else "Prepared (dry run)"
+                    res = _reply(True, f"{verb} WhatsApp {kind} with {cname}{phone_tag}.", "whatsapp_call", data=r)
                 else:
                     res = _reply(False, f"WhatsApp {kind} issue ({cname}): {r.get('error', 'Failed')}", "whatsapp_call", data=r)
             except Exception as e:
@@ -427,9 +456,10 @@ def try_execute(prompt: str, provider: str = "auto") -> Dict[str, Any]:
         if m_mute:
             try:
                 import jarvis_audio
-                val = 0 if m_mute.group(1) == "mute" else 45
-                r = jarvis_audio.set_master_volume(val)
-                res = _reply(bool(r.get("ok", True)), f"Master volume set to {val}%.", "audio_volume", data=r)
+                want_mute = m_mute.group(1) == "mute"
+                r = jarvis_audio.set_master_mute(want_mute)
+                label = "Muted master audio." if want_mute else "Unmuted master audio."
+                res = _reply(bool(r.get("ok", False)), label if r.get("ok") else f"Audio error: {r.get('error')}", "audio_volume", data=r)
             except Exception as e:
                 res = _reply(False, f"Audio error: {e}", "audio_volume")
         elif m_vol:
@@ -439,7 +469,7 @@ def try_execute(prompt: str, provider: str = "auto") -> Dict[str, Any]:
                 import jarvis_audio
                 if target in ("master", "system", "pc", "main", "general", "overall", ""):
                     r = jarvis_audio.set_master_volume(level)
-                    res = _reply(bool(r.get("ok", True)), f"Master volume set to {level}%.", "audio_volume", data=r)
+                    res = _reply(bool(r.get("ok", False)), f"Master volume set to {level}%." if r.get("ok") else f"Audio error: {r.get('error')}", "audio_volume", data=r)
                 else:
                     r = jarvis_audio.set_app_volume(target, level)
                     if r.get("ok"):

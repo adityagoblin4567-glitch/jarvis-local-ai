@@ -420,11 +420,8 @@ def start_wa_media_flow(
             raw = ask_llm_fn("Return strict JSON only.", prompt, 0.1, max_tokens=150)
         except TypeError:
             raw = ask_llm_fn("Return strict JSON only.", prompt, 0.1)
-        try:
-            s, e = raw.find("{"), raw.rfind("}") + 1
-            data = json.loads(raw[s:e])
-        except Exception:
-            data = {}
+        from jarvis_utils import extract_json_object
+        data = extract_json_object(raw) or {}
         name = name or (data.get("contact") or "").strip()
         llm_phone = normalize_phone_fn(data.get("phone") or "")
         file_query = file_query or (data.get("file_query") or "").strip()

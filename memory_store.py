@@ -1,8 +1,10 @@
-﻿import difflib
+import contextlib
+import difflib
 import math
 import os
 import re
 import sqlite3
+import threading
 import time
 import numpy as np
 from fastembed import TextEmbedding
@@ -12,13 +14,17 @@ DB_PATH = os.path.join(os.path.dirname(__file__), "jarvis_memory.db")
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 
 _embedder = None
+_EMBED_LOCK = threading.Lock()
 
 
 def get_embedder() -> TextEmbedding:
     global _embedder
-    if _embedder is None:
-        print("[Memory] Loading CPU embedding model (bge-small-en-v1.5)...")
-        _embedder = TextEmbedding(model_name=EMBED_MODEL)
+    if _embedder is not None:
+        return _embedder
+    with _EMBED_LOCK:
+        if _embedder is None:
+            print("[Memory] Loading CPU embedding model (bge-small-en-v1.5)...")
+            _embedder = TextEmbedding(model_name=EMBED_MODEL)
     return _embedder
 
 
@@ -34,10 +40,19 @@ def embed_texts(texts: list[str]) -> list[np.ndarray]:
     return out
 
 
-def _conn() -> sqlite3.Connection:
-    con = sqlite3.connect(DB_PATH)
+@contextlib.contextmanager
+def _conn():
+    con = sqlite3.connect(DB_PATH, timeout=5.0)
     con.row_factory = sqlite3.Row
-    return con
+    con.execute("PRAGMA journal_mode=WAL")
+    try:
+        yield con
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
 
 
 def _norm_text(s: str) -> str:
@@ -114,8 +129,8 @@ def sync_contacts() -> int:
     csv_contacts = load_contacts(force=True)
     with _conn() as con:
         existing = {
-            (r["name"].lower(), r["phone"]): r["id"]
-            for r in con.execute("SELECT id, name, phone FROM entities")
+            (r["name"].lower(), r["phone"]): (r["id"], r["nickname"], r["email"])
+            for r in con.execute("SELECT id, name, phone, nickname, email FROM entities")
         }
         to_embed_ids = []
         for c in csv_contacts:
@@ -132,6 +147,19 @@ def sync_contacts() -> int:
                         (c["nickname"].lower(), eid),
                     )
                 to_embed_ids.append(eid)
+            else:
+                eid, old_nick, old_email = existing[key]
+                if (c["nickname"] and c["nickname"] != old_nick) or (c["email"] and c["email"] != old_email):
+                    con.execute(
+                        "UPDATE entities SET nickname=?, email=? WHERE id=?",
+                        (c["nickname"] or old_nick, c["email"] or old_email, eid),
+                    )
+                    if c["nickname"]:
+                        con.execute(
+                            "INSERT OR IGNORE INTO aliases (alias, entity_id, source) VALUES (?, ?, 'csv')",
+                            (c["nickname"].lower(), eid),
+                        )
+                    to_embed_ids.append(eid)
 
         missing = [r["id"] for r in con.execute("SELECT id FROM entities WHERE embedding IS NULL")]
         need_ids = list(dict.fromkeys(to_embed_ids + missing))
@@ -227,7 +255,6 @@ def resolve_contact(query: str, context: str = "", require_phone: bool = True, l
     q_tokens = q_norm.split()
 
     with _conn() as con:
-        # 1. Exact learned/saved alias hit
         row = con.execute(
             """
             SELECT e.* FROM aliases a
@@ -242,7 +269,6 @@ def resolve_contact(query: str, context: str = "", require_phone: bool = True, l
             d["match_type"] = "alias"
             return [d]
 
-        # 2. Hybrid lexical (token + fuzzy) + clean semantic ranking
         sql = "SELECT * FROM entities WHERE embedding IS NOT NULL"
         if require_phone:
             sql += " AND phone != ''"
@@ -255,7 +281,7 @@ def resolve_contact(query: str, context: str = "", require_phone: bool = True, l
         scored = []
         for r in rows:
             e_vec = np.frombuffer(r["embedding"], dtype=np.float32)
-            sem = float(np.dot(q_vec, e_vec))
+            sem = float(np.dot(q_vec, e_vec)) if e_vec.shape == q_vec.shape else 0.0
 
             name_norm = _norm_text(r["name"])
             name_tokens = name_norm.split()
@@ -266,7 +292,6 @@ def resolve_contact(query: str, context: str = "", require_phone: bool = True, l
             elif q_norm in name_norm or (name_norm and name_norm in q_norm):
                 lex = 0.55
             else:
-                # Word-level overlap (e.g. "divyarth jain" vs "divyarth" or "divyarth hostel")
                 token_hits = sum(
                     1 for qt in q_tokens
                     if any(qt == nt or (len(qt) >= 4 and (qt in nt or nt in qt)) for nt in name_tokens)
@@ -281,7 +306,6 @@ def resolve_contact(query: str, context: str = "", require_phone: bool = True, l
             usage_boost = min(0.10, 0.025 * math.log1p(r["use_count"]))
             total_score = sem + lex + usage_boost
 
-            # Drop clearly unrelated noise
             if lex == 0.0 and sem < 0.62:
                 continue
 

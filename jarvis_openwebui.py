@@ -154,9 +154,7 @@ def ask_openwebui(
             "ok": True,
             "provider": f"openwebui:{chosen_model}",
             "model": chosen_model,
-            "answer": text,
             "reply": text,
-            "text": text,
         }
     except urllib.error.HTTPError as e:
         body = ""

@@ -1,52 +1,105 @@
-import requests
-import threading
-import json
 import array
+import contextlib
+import json
 import math
 import os
 import re
 import sqlite3
 import textwrap
+import threading
 import time
 from datetime import datetime
+
+import requests
+
+from jarvis_utils import extract_json_object, get_logger
 
 MEMORY_DB = os.path.join(os.path.dirname(__file__), "semantic_memory.db")
 EMBED_MODEL_NAME = "BAAI/bge-small-en-v1.5"
 BGE_QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 
+_log = get_logger("JarvisMemory")
+_EMBED_LOCK = threading.Lock()
+_PASSIVE_LOCK = threading.Lock()
 _TOKENIZER = None
 _MODEL = None
+_FASTEMBED = None
 _EMBED_BACKEND = None
+_INIT_DONE_PATHS: set[str] = set()
+_INIT_LOCK = threading.Lock()
+
+
+def _connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(MEMORY_DB, timeout=5.0)
+    conn.execute("PRAGMA journal_mode=WAL")
+    return conn
+
+
+@contextlib.contextmanager
+def _open_db():
+    conn = _connect()
+    try:
+        with _INIT_LOCK:
+            if MEMORY_DB not in _INIT_DONE_PATHS:
+                _init_db(conn)
+                _INIT_DONE_PATHS.add(MEMORY_DB)
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def _load_embedder():
-    global _TOKENIZER, _MODEL, _EMBED_BACKEND
+    global _TOKENIZER, _MODEL, _FASTEMBED, _EMBED_BACKEND
     if _EMBED_BACKEND is not None:
         return
-    try:
-        import torch
-        from transformers import AutoModel, AutoTokenizer
+    with _EMBED_LOCK:
+        if _EMBED_BACKEND is not None:
+            return
+        # Prefer lightweight fastembed (ONNX) so we share one stack with memory_store.py
+        try:
+            from fastembed import TextEmbedding
+            _log.info("Loading %s via fastembed (CPU ONNX)...", EMBED_MODEL_NAME)
+            _FASTEMBED = TextEmbedding(model_name=EMBED_MODEL_NAME)
+            _EMBED_BACKEND = "fastembed"
+            return
+        except Exception as e:
+            _log.debug("fastembed unavailable (%s); trying transformers.", e)
 
-        print(f"[Memory] Loading {EMBED_MODEL_NAME} on CPU...")
-        _TOKENIZER = AutoTokenizer.from_pretrained(EMBED_MODEL_NAME)
-        _MODEL = AutoModel.from_pretrained(EMBED_MODEL_NAME)
-        _MODEL.to("cpu")
-        _MODEL.eval()
-        _EMBED_BACKEND = "bge"
-    except Exception as e:
-        print(f"[Memory] Embedding model unavailable ({e}); using lexical fallback.")
-        _EMBED_BACKEND = "lexical"
+        try:
+            import torch
+            from transformers import AutoModel, AutoTokenizer
+
+            _log.info("Loading %s via transformers (CPU)...", EMBED_MODEL_NAME)
+            _TOKENIZER = AutoTokenizer.from_pretrained(EMBED_MODEL_NAME)
+            _MODEL = AutoModel.from_pretrained(EMBED_MODEL_NAME)
+            _MODEL.to("cpu")
+            _MODEL.eval()
+            _EMBED_BACKEND = "bge"
+        except Exception as e:
+            _log.info("Embedding model unavailable (%s); using lexical fallback.", e)
+            _EMBED_BACKEND = "lexical"
 
 
 def _embed_text(text: str, is_query: bool = False) -> tuple[list[float] | None, str]:
     _load_embedder()
+    inp = (BGE_QUERY_PREFIX + text.strip()) if is_query else text.strip()
+
+    if _EMBED_BACKEND == "fastembed":
+        vec = list(_FASTEMBED.embed([inp]))[0]
+        norm = math.sqrt(sum(float(x) * float(x) for x in vec))
+        out = [float(x) / norm for x in vec] if norm > 0 else [float(x) for x in vec]
+        return out, EMBED_MODEL_NAME
+
     if _EMBED_BACKEND != "bge":
         return None, "lexical"
 
     import torch
     import torch.nn.functional as F
 
-    inp = (BGE_QUERY_PREFIX + text.strip()) if is_query else text.strip()
     encoded = _TOKENIZER(
         inp,
         padding=True,
@@ -140,9 +193,7 @@ def add_memory(content: str, category: str = "note", tags: str = "") -> dict:
     blob = _pack_vec(vec)
     now = time.time()
 
-    with sqlite3.connect(MEMORY_DB) as conn:
-        _init_db(conn)
-
+    with _open_db() as conn:
         if vec is not None:
             rows = conn.execute(
                 "SELECT id, content, embedding FROM memories WHERE model_name = ?",
@@ -166,7 +217,6 @@ def add_memory(content: str, category: str = "note", tags: str = "") -> dict:
                     """,
                     (clean, cat, tag_str, blob, now, best_id),
                 )
-                conn.commit()
                 return {
                     "status": "updated",
                     "id": best_id,
@@ -182,7 +232,6 @@ def add_memory(content: str, category: str = "note", tags: str = "") -> dict:
             """,
             (clean, cat, tag_str, blob, model_name, now, now),
         )
-        conn.commit()
         return {
             "status": "saved",
             "id": cur.lastrowid,
@@ -206,8 +255,7 @@ def search_memories(
     q_tokens = _tokenize_words(q)
     cat_filter = (category or "").strip().lower()
 
-    with sqlite3.connect(MEMORY_DB) as conn:
-        _init_db(conn)
+    with _open_db() as conn:
         if cat_filter:
             rows = conn.execute(
                 "SELECT id, content, category, tags, embedding, model_name, updated_at FROM memories WHERE category = ?",
@@ -246,8 +294,7 @@ def search_memories(
 
 def list_memories(limit: int = 25, category: str = "") -> list[dict]:
     cat_filter = (category or "").strip().lower()
-    with sqlite3.connect(MEMORY_DB) as conn:
-        _init_db(conn)
+    with _open_db() as conn:
         if cat_filter:
             rows = conn.execute(
                 "SELECT id, content, category, tags, updated_at FROM memories WHERE category = ? ORDER BY updated_at DESC LIMIT ?",
@@ -273,8 +320,7 @@ def list_memories(limit: int = 25, category: str = "") -> list[dict]:
 
 
 def delete_memory(mem_id: int) -> dict | None:
-    with sqlite3.connect(MEMORY_DB) as conn:
-        _init_db(conn)
+    with _open_db() as conn:
         row = conn.execute(
             "SELECT id, content, category FROM memories WHERE id = ?",
             (mem_id,),
@@ -282,7 +328,6 @@ def delete_memory(mem_id: int) -> dict | None:
         if not row:
             return None
         conn.execute("DELETE FROM memories WHERE id = ?", (mem_id,))
-        conn.commit()
         return {"id": row[0], "content": row[1], "category": row[2]}
 
 
@@ -329,13 +374,11 @@ def save_chat_turn(user_text: str, assistant_text: str, keep_last: int = 40) -> 
     a = (assistant_text or "").strip()
     if not u and not a:
         return
-    # Clip oversized tool outputs (e.g., long tables/PDF dumps) so DB stays compact
     if len(a) > 1500:
         a = a[:1500] + "\n...[truncated]..."
     now = time.time()
     try:
-        with sqlite3.connect(MEMORY_DB, timeout=2.0) as conn:
-            _init_db(conn)
+        with _open_db() as conn:
             if u:
                 conn.execute(
                     "INSERT INTO chat_history (role, content, created_at) VALUES (?, ?, ?)",
@@ -350,15 +393,13 @@ def save_chat_turn(user_text: str, assistant_text: str, keep_last: int = 40) -> 
                 "DELETE FROM chat_history WHERE id NOT IN (SELECT id FROM chat_history ORDER BY id DESC LIMIT ?)",
                 (max(10, int(keep_last)),),
             )
-            conn.commit()
     except sqlite3.Error as e:
-        print(f"[Memory] Failed to persist chat turn: {e}")
+        _log.warning("Failed to persist chat turn: %s", e)
 
 
 def load_recent_chat_history(limit: int = 10) -> list[dict]:
     try:
-        with sqlite3.connect(MEMORY_DB, timeout=2.0) as conn:
-            _init_db(conn)
+        with _open_db() as conn:
             rows = conn.execute(
                 "SELECT role, content FROM chat_history ORDER BY id DESC LIMIT ?",
                 (max(2, int(limit)),),
@@ -366,18 +407,17 @@ def load_recent_chat_history(limit: int = 10) -> list[dict]:
         rows.reverse()
         return [{"role": r, "content": c} for r, c in rows]
     except sqlite3.Error as e:
-        print(f"[Memory] Failed to load chat history: {e}")
+        _log.warning("Failed to load chat history: %s", e)
         return []
 
 
 def clear_chat_history() -> int:
     try:
-        with sqlite3.connect(MEMORY_DB, timeout=2.0) as conn:
-            _init_db(conn)
+        with _open_db() as conn:
             cur = conn.execute("DELETE FROM chat_history")
-            conn.commit()
             return cur.rowcount or 0
-    except sqlite3.Error:
+    except sqlite3.Error as e:
+        _log.warning("Failed to clear chat history: %s", e)
         return 0
 
 
@@ -394,7 +434,7 @@ def build_recalled_context(query: str, top_k: int = 4) -> str:
             mem_lines = [f"- [{h['category']}] {h['content']} (saved {h['date_str']})" for h in hits]
             blocks.append("Relevant Long-Term Memories:\n" + "\n".join(mem_lines))
     except Exception as e:
-        print(f"[Memory] Recall search skipped: {e}")
+        _log.debug("Recall search skipped: %s", e)
 
     try:
         from jarvis_graph import query_graph
@@ -403,8 +443,8 @@ def build_recalled_context(query: str, top_k: int = 4) -> str:
         if links:
             g_lines = [f"- {lk['subject']} --[{lk['relation']}]--> {lk['object']}" for lk in links]
             blocks.append("Relevant Knowledge Graph Facts:\n" + "\n".join(g_lines))
-    except Exception:
-        pass
+    except Exception as e:
+        _log.debug("Graph recall skipped: %s", e)
 
     return "\n\n".join(blocks)
 
@@ -423,11 +463,13 @@ _AUTO_FACT_SKIP_RE = re.compile(
 
 
 def maybe_extract_passive_memory(user_text: str, assistant_text: str, llm_base_url: str) -> None:
-    """Non-blocking background extraction of durable personal facts from normal chat turns."""
+    """Non-blocking background extraction of durable personal facts (at most one active worker)."""
     u = (user_text or "").strip()
     if len(u) < 16 or len(u) > 500:
         return
     if _AUTO_FACT_SKIP_RE.search(u) or not _AUTO_FACT_CUE_RE.search(u):
+        return
+    if not _PASSIVE_LOCK.acquire(blocking=False):
         return
 
     def _worker():
@@ -451,11 +493,13 @@ def maybe_extract_passive_memory(user_text: str, assistant_text: str, llm_base_u
             r = requests.post(f"{llm_base_url.rstrip('/')}/chat/completions", json=body, timeout=45)
             if r.status_code != 200:
                 return
-            raw = (r.json()["choices"][0]["message"].get("content") or "").strip()
-            s, e = raw.find("{"), raw.rfind("}") + 1
-            if s < 0 or e <= s:
+            choices = r.json().get("choices") or []
+            if not choices:
                 return
-            data = json.loads(raw[s:e])
+            raw = ((choices[0].get("message") or {}).get("content") or "").strip()
+            data = extract_json_object(raw)
+            if not data:
+                return
             facts = data.get("facts") or []
             for item in facts[:2]:
                 if not isinstance(item, dict):
@@ -466,11 +510,13 @@ def maybe_extract_passive_memory(user_text: str, assistant_text: str, llm_base_u
                 cat = (item.get("category") or "personal").strip().lower()
                 tags = (item.get("tags") or "auto").strip().lower()
                 res = add_memory(fact_txt, category=cat, tags=tags)
-                print(f"[Memory-Auto] {res.get('status')}: {fact_txt}")
-        except Exception:
-            pass
+                _log.info("Auto-saved (%s): %s", res.get("status"), fact_txt)
+        except Exception as exc:
+            _log.debug("Passive memory extraction skipped: %s", exc)
+        finally:
+            _PASSIVE_LOCK.release()
 
-    threading.Thread(target=_worker, daemon=True).start()
+    threading.Thread(target=_worker, daemon=True, name="JarvisPassiveMemory").start()
 
 
 if __name__ == "__main__":

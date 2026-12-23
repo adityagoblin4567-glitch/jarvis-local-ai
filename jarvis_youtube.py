@@ -18,16 +18,22 @@ import json
 import random
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from jarvis_config import JARVIS_DIR, LOGS_DIR, get_env
+from jarvis_google_auth import get_google_service
+from jarvis_utils import atomic_write_text, extract_json_object, get_logger
 
 QUEUE_PATH = LOGS_DIR / "youtube_queue.json"
 TOKEN_PATH = JARVIS_DIR / "youtube_token.json"
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.readonly"]
+UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024
+_QUEUE_LOCK = threading.Lock()
+_log = get_logger("JarvisYouTube")
 
 
 def _load_queue() -> List[dict]:
@@ -36,25 +42,27 @@ def _load_queue() -> List[dict]:
     try:
         data = json.loads(QUEUE_PATH.read_text(encoding="utf-8"))
         return data if isinstance(data, list) else []
-    except Exception:
+    except Exception as exc:
+        _log.warning("Failed reading YouTube queue: %s", exc)
         return []
 
 
-def _save_queue(items: List[dict]):
-    QUEUE_PATH.write_text(json.dumps(items, indent=2), encoding="utf-8")
+def _save_queue(items: List[dict]) -> None:
+    atomic_write_text(QUEUE_PATH, json.dumps(items, indent=2))
 
 
-def _file_sha256(path: Path, max_bytes: int = 16 * 1024 * 1024) -> str:
+def _file_sha256(path: Path, sample_bytes: int = 8 * 1024 * 1024) -> str:
+    """Fingerprint a video using its size plus head and tail chunks (fast & collision-resistant)."""
+    size = path.stat().st_size
     h = hashlib.sha256()
+    h.update(f"size:{size}:".encode("ascii"))
     with open(path, "rb") as f:
-        remaining = max_bytes
-        while remaining > 0:
-            chunk = f.read(min(1024 * 1024, remaining))
-            if not chunk:
-                break
-            h.update(chunk)
-            remaining -= len(chunk)
-    return h.hexdigest()[:20]
+        head = f.read(sample_bytes)
+        h.update(head)
+        if size > sample_bytes:
+            f.seek(max(sample_bytes, size - sample_bytes))
+            h.update(f.read(sample_bytes))
+    return h.hexdigest()[:24]
 
 
 def _probe_video(path: Path) -> dict:
@@ -81,7 +89,8 @@ def _probe_video(path: Path) -> dict:
 
 
 def list_queue() -> List[dict]:
-    return _load_queue()
+    with _QUEUE_LOCK:
+        return _load_queue()
 
 
 def create_draft(
@@ -97,9 +106,10 @@ def create_draft(
         return {"ok": False, "error": f"Video file not found: {video_path}"}
 
     fp = _file_sha256(p)
-    queue = _load_queue()
-    if any(item.get("fingerprint") == fp and item.get("status") == "UPLOADED" for item in queue):
-        return {"ok": False, "error": "Duplicate upload blocked: this file fingerprint was already uploaded."}
+    with _QUEUE_LOCK:
+        queue = _load_queue()
+        if any(item.get("fingerprint") == fp and item.get("status") == "UPLOADED" for item in queue):
+            return {"ok": False, "error": "Duplicate upload blocked: this file fingerprint was already uploaded."}
 
     probe = _probe_video(p)
     title = p.stem.replace("_", " ").replace("-", " ").title()[:95]
@@ -115,17 +125,15 @@ def create_draft(
                 f"Video filename: {p.name}. Topic/notes: {topic_hint}. "
                 "Keep title <= 90 chars, punchy & accurate. Include 5-10 relevant tags."
             )
-            r = jarvis_router.route_query(prompt, provider="auto")
-            raw = (r.get("reply") or "").strip()
-            s, e = raw.find("{"), raw.rfind("}")
-            if s >= 0 and e > s:
-                parsed = json.loads(raw[s:e + 1])
+            r = jarvis_router.route_query(prompt, provider="auto", skip_commands=True)
+            parsed = extract_json_object(r.get("reply") or "")
+            if parsed:
                 title = str(parsed.get("title") or title)[:95]
                 description = str(parsed.get("description") or description)[:4500]
                 if isinstance(parsed.get("tags"), list):
                     tags = [str(t)[:30] for t in parsed["tags"][:15]]
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.debug("AI metadata drafting skipped: %s", exc)
 
     checklist = {
         "file_exists": True,
@@ -152,8 +160,10 @@ def create_draft(
         "video_id": None,
         "youtube_url": None,
     }
-    queue.insert(0, draft)
-    _save_queue(queue)
+    with _QUEUE_LOCK:
+        queue = _load_queue()
+        queue.insert(0, draft)
+        _save_queue(queue)
 
     try:
         import jarvis_notify
@@ -161,59 +171,48 @@ def create_draft(
             "YouTube Draft Ready",
             f"Draft {draft['id']} awaiting approval:\nTitle: {title}\nPrivacy: {draft['privacy_status']}",
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.debug("Notification skipped: %s", exc)
 
     return {"ok": True, "draft": draft}
 
 
 def update_draft(draft_id: str, **fields) -> dict:
-    queue = _load_queue()
-    for item in queue:
-        if item.get("id") == draft_id:
-            if item.get("status") == "UPLOADED":
-                return {"ok": False, "error": "Cannot modify an already uploaded item."}
-            for k in ("title", "description", "tags", "privacy_status", "category_id"):
-                if k in fields and fields[k] is not None:
-                    item[k] = fields[k]
-            _save_queue(queue)
-            return {"ok": True, "draft": item}
+    with _QUEUE_LOCK:
+        queue = _load_queue()
+        for item in queue:
+            if item.get("id") == draft_id:
+                if item.get("status") == "UPLOADED":
+                    return {"ok": False, "error": "Cannot modify an already uploaded item."}
+                for k in ("title", "description", "tags", "privacy_status", "category_id"):
+                    if k in fields and fields[k] is not None:
+                        item[k] = fields[k]
+                _save_queue(queue)
+                return {"ok": True, "draft": item}
     return {"ok": False, "error": f"Draft '{draft_id}' not found."}
 
 
 def reject_draft(draft_id: str) -> dict:
-    queue = _load_queue()
-    for item in queue:
-        if item.get("id") == draft_id:
-            item["status"] = "REJECTED"
-            _save_queue(queue)
-            return {"ok": True, "draft": item}
+    with _QUEUE_LOCK:
+        queue = _load_queue()
+        for item in queue:
+            if item.get("id") == draft_id:
+                item["status"] = "REJECTED"
+                _save_queue(queue)
+                return {"ok": True, "draft": item}
     return {"ok": False, "error": f"Draft '{draft_id}' not found."}
 
 
-def _get_youtube_service():
-    from google.auth.transport.requests import Request
-    from google.oauth2.credentials import Credentials
-    from google_auth_oauthlib.flow import InstalledAppFlow
-    from googleapiclient.discovery import build
-
-    creds = None
-    if TOKEN_PATH.exists():
-        creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), SCOPES)
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
-            secrets_file = Path(get_env("YOUTUBE_CLIENT_SECRETS", str(JARVIS_DIR / "client_secret_youtube.json")))
-            if not secrets_file.exists():
-                raise FileNotFoundError(
-                    f"Missing OAuth client secrets file: {secrets_file}. "
-                    "Download Desktop OAuth credentials from Google Cloud Console (YouTube Data API v3 enabled)."
-                )
-            flow = InstalledAppFlow.from_client_secrets_file(str(secrets_file), SCOPES)
-            creds = flow.run_local_server(port=0)
-        TOKEN_PATH.write_text(creds.to_json(), encoding="utf-8")
-    return build("youtube", "v3", credentials=creds)
+def _get_youtube_service(allow_interactive: bool = False):
+    secrets_file = Path(get_env("YOUTUBE_CLIENT_SECRETS", str(JARVIS_DIR / "client_secret_youtube.json")))
+    return get_google_service(
+        "youtube",
+        "v3",
+        token_path=TOKEN_PATH,
+        scopes=SCOPES,
+        client_secrets_path=secrets_file,
+        allow_interactive=allow_interactive,
+    )
 
 
 def approve_and_upload(draft_id: str, approved: bool = False, privacy_override: Optional[str] = None) -> dict:
@@ -221,14 +220,15 @@ def approve_and_upload(draft_id: str, approved: bool = False, privacy_override: 
     if not approved:
         return {"ok": False, "error": "Upload blocked: explicit approved=True confirmation is required."}
 
-    queue = _load_queue()
-    draft = next((x for x in queue if x.get("id") == draft_id), None)
-    if not draft:
-        return {"ok": False, "error": f"Draft '{draft_id}' not found."}
-    if draft.get("status") == "UPLOADED":
-        return {"ok": True, "already_uploaded": True, "draft": draft}
-    if draft.get("status") == "REJECTED":
-        return {"ok": False, "error": "Draft was rejected. Create a new draft to upload."}
+    with _QUEUE_LOCK:
+        queue = _load_queue()
+        draft = next((x for x in queue if x.get("id") == draft_id), None)
+        if not draft:
+            return {"ok": False, "error": f"Draft '{draft_id}' not found."}
+        if draft.get("status") == "UPLOADED":
+            return {"ok": True, "already_uploaded": True, "draft": draft}
+        if draft.get("status") == "REJECTED":
+            return {"ok": False, "error": "Draft was rejected. Create a new draft to upload."}
 
     video_path = Path(draft["video_path"])
     if not video_path.exists():
@@ -242,7 +242,7 @@ def approve_and_upload(draft_id: str, approved: bool = False, privacy_override: 
         from googleapiclient.errors import HttpError
         from googleapiclient.http import MediaFileUpload
 
-        youtube = _get_youtube_service()
+        youtube = _get_youtube_service(allow_interactive=False)
         body = {
             "snippet": {
                 "title": draft["title"][:100],
@@ -257,7 +257,7 @@ def approve_and_upload(draft_id: str, approved: bool = False, privacy_override: 
         request = youtube.videos().insert(
             part="snippet,status",
             body=body,
-            media_body=MediaFileUpload(str(video_path), chunksize=-1, resumable=True),
+            media_body=MediaFileUpload(str(video_path), chunksize=UPLOAD_CHUNK_BYTES, resumable=True),
         )
 
         response = None
@@ -273,18 +273,23 @@ def approve_and_upload(draft_id: str, approved: bool = False, privacy_override: 
                 raise
 
         vid_id = response.get("id")
-        draft["status"] = "UPLOADED"
-        draft["privacy_status"] = privacy
-        draft["video_id"] = vid_id
-        draft["youtube_url"] = f"https://youtu.be/{vid_id}" if vid_id else None
-        draft["uploaded_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-        _save_queue(queue)
+        with _QUEUE_LOCK:
+            queue = _load_queue()
+            target = next((x for x in queue if x.get("id") == draft_id), None)
+            if target is not None:
+                target["status"] = "UPLOADED"
+                target["privacy_status"] = privacy
+                target["video_id"] = vid_id
+                target["youtube_url"] = f"https://youtu.be/{vid_id}" if vid_id else None
+                target["uploaded_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                _save_queue(queue)
+                draft = target
 
         try:
             import jarvis_notify
             jarvis_notify.send_alert("YouTube Upload Complete", f"{draft['title']}\n{draft['youtube_url']}")
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.debug("Notification skipped: %s", exc)
         return {"ok": True, "draft": draft}
     except ImportError:
         return {"ok": False, "error": "Missing deps. Run: pip install google-api-python-client google-auth-oauthlib google-auth-httplib2"}

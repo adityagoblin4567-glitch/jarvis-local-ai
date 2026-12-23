@@ -1,32 +1,15 @@
-﻿import os
-import socket
+import os
 import subprocess
-import urllib.request
-import urllib3.util.connection as urllib3_cn
 from datetime import datetime, timedelta
 
-# Force IPv4 to prevent WinError 10060 IPv6 timeouts on googleapis.com
-urllib3_cn.allowed_gai_family = lambda: socket.AF_INET
-
-# Inherit Windows system proxy if configured
-_proxies = urllib.request.getproxies()
-if _proxies.get("http") and not os.environ.get("HTTP_PROXY"):
-    os.environ["HTTP_PROXY"] = _proxies["http"]
-if _proxies.get("https") and not os.environ.get("HTTPS_PROXY"):
-    os.environ["HTTPS_PROXY"] = _proxies["https"]
-
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
-from googleapiclient.discovery import build
+from jarvis_config import get_env
+from jarvis_google_auth import get_google_service
 
 BASE_DIR = os.path.dirname(__file__)
 CREDS_PATH = os.path.join(BASE_DIR, "credentials.json")
 TOKEN_PATH = os.path.join(BASE_DIR, "calendar_token.json")
 
 SCOPES = ["https://www.googleapis.com/auth/calendar"]
-
-_SERVICE = None
 
 _WIN_TO_IANA = {
     "India Standard Time": "Asia/Kolkata",
@@ -45,6 +28,9 @@ _WIN_TO_IANA = {
 
 
 def _get_iana_timezone() -> str:
+    configured = get_env("JARVIS_TIMEZONE", "").strip()
+    if configured:
+        return configured
     try:
         win_tz = subprocess.check_output(["tzutil", "/g"], text=True, stderr=subprocess.DEVNULL).strip()
         if win_tz in _WIN_TO_IANA:
@@ -57,33 +43,17 @@ def _get_iana_timezone() -> str:
         return "Asia/Kolkata"
     if offset == "+0000":
         return "UTC"
-    return "Asia/Kolkata"
+    return "UTC"
 
 
 def get_calendar_service():
-    global _SERVICE
-    if _SERVICE is not None:
-        return _SERVICE
-
-    creds = None
-    if os.path.exists(TOKEN_PATH):
-        creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
-
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
-            if not os.path.exists(CREDS_PATH):
-                raise FileNotFoundError(
-                    f"Missing {CREDS_PATH}. Place your Google Desktop OAuth JSON there first."
-                )
-            flow = InstalledAppFlow.from_client_secrets_file(CREDS_PATH, SCOPES)
-            creds = flow.run_local_server(port=0)
-        with open(TOKEN_PATH, "w", encoding="utf-8") as f:
-            f.write(creds.to_json())
-
-    _SERVICE = build("calendar", "v3", credentials=creds)
-    return _SERVICE
+    return get_google_service(
+        "calendar",
+        "v3",
+        token_path=TOKEN_PATH,
+        scopes=SCOPES,
+        client_secrets_path=CREDS_PATH,
+    )
 
 
 def _local_now() -> datetime:

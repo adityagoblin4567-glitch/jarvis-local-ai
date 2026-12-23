@@ -107,6 +107,8 @@ def save_replay() -> dict:
 def build_ffmpeg_trim_cmd(input_path: str, start_sec: float, end_sec: float, output_path: Optional[str] = None, reencode: bool = False) -> list[str]:
     """Build safe FFmpeg clip-trim command (stream copy by default = instant, lossless)."""
     src = Path(input_path)
+    if start_sec < 0:
+        raise ValueError("start_sec must be >= 0")
     if end_sec <= start_sec:
         raise ValueError("end_sec must be greater than start_sec")
     duration = round(end_sec - start_sec, 3)
@@ -135,8 +137,8 @@ def trim_clip(input_path: str, start_sec: float, end_sec: float, output_path: Op
         cmd = build_ffmpeg_trim_cmd(input_path, start_sec, end_sec, output_path=output_path, reencode=reencode)
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
         if proc.returncode != 0:
-            return {"ok": False, "error": proc.stderr[-800:], "cmd": cmd}
-        return {"ok": True, "output_path": cmd[-1], "cmd": cmd}
+            return {"ok": False, "error": proc.stderr[-800:]}
+        return {"ok": True, "output_path": cmd[-1]}
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
@@ -153,14 +155,8 @@ def suggest_edit_plan(video_notes: str) -> dict:
 
 
 def _valorant_running() -> bool:
-    try:
-        import psutil
-        for p in psutil.process_iter(["name"]):
-            if (p.info.get("name") or "").lower() == "valorant-win64-shipping.exe":
-                return True
-    except Exception:
-        pass
-    return False
+    from jarvis_utils import is_game_running
+    return is_game_running()
 
 
 def _watch_loop(poll_sec: float = 4.0):
@@ -172,7 +168,7 @@ def _watch_loop(poll_sec: float = 4.0):
             res = start_recording()
             if res.get("ok"):
                 import jarvis_notify
-                jarvis_notify.send_alert("Recording Started", "Valorant detected — OBS hardware recording active.")
+                jarvis_notify.send_alert("Recording Started", "Game detected — OBS hardware recording active.")
         elif not running and was_running:
             res = stop_recording()
             if res.get("ok") and res.get("output_path"):

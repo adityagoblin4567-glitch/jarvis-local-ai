@@ -5,13 +5,23 @@ param(
 $ErrorActionPreference = "Continue"
 $jarvisDir = $PSScriptRoot
 $logDir = Join-Path $jarvisDir "logs"
-$pythonExe = if ($env:JARVIS_PYTHON) { $env:JARVIS_PYTHON } else { Join-Path $env:USERPROFILE "jev\frida-env\Scripts\python.exe" }
+$pythonExe = if ($env:JARVIS_PYTHON) {
+    $env:JARVIS_PYTHON
+} elseif (Test-Path (Join-Path $jarvisDir ".venv\Scripts\python.exe")) {
+    Join-Path $jarvisDir ".venv\Scripts\python.exe"
+} else {
+    $pyCmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($pyCmd) { $pyCmd.Source } else { Join-Path $env:USERPROFILE "jev\frida-env\Scripts\python.exe" }
+}
 $pythonwExe = Join-Path (Split-Path $pythonExe -Parent) "pythonw.exe"
 if (-not (Test-Path $pythonwExe)) { $pythonwExe = $pythonExe }
 $trayScript = Join-Path $jarvisDir "jarvis_tray.py"
-$webuiDir = Join-Path $env:USERPROFILE ".open-webui"
+$webuiDir = if ($env:DATA_DIR) { $env:DATA_DIR } else { Join-Path $env:USERPROFILE ".open-webui" }
 $llamaScript = Join-Path $jarvisDir "start_llama.ps1"
 $launcherLog = Join-Path $logDir "launcher.log"
+$apiPort = if ($env:JARVIS_API_PORT) { [int]$env:JARVIS_API_PORT } else { 8095 }
+$upgPort = if ($env:UPGRADES_PORT) { [int]$env:UPGRADES_PORT } else { 8096 }
+$wsPort = if ($env:JARVIS_WS_PORT) { [int]$env:JARVIS_WS_PORT } else { 8765 }
 
 New-Item -ItemType Directory -Force -Path $logDir, $webuiDir | Out-Null
 $env:Path = "$env:USERPROFILE\.local\bin;$env:USERPROFILE\.cargo\bin;$env:LOCALAPPDATA\Programs\uv;$env:Path"
@@ -43,18 +53,36 @@ function Test-PortOpen([int]$port) {
     return $false
 }
 
+function Test-PythonScriptRunning([string]$scriptName) {
+    $pattern = [regex]::Escape($scriptName)
+    $hits = Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -match $pattern }
+    return [bool]$hits
+}
+
 function Ensure-TrayRunning {
-    if (Test-Path $trayScript) {
+    if ((Test-Path $trayScript) -and -not (Test-PythonScriptRunning "jarvis_tray.py")) {
         Start-Process $pythonwExe -WindowStyle Hidden `
             -WorkingDirectory $jarvisDir `
             -ArgumentList @($trayScript)
     }
 }
 
+function Start-PythonService([string]$scriptName, [int]$port, [string]$logPrefix) {
+    $scriptPath = Join-Path $jarvisDir $scriptName
+    if (-not (Test-Path $scriptPath)) { return }
+    if ($port -gt 0 -and (Test-PortOpen $port)) { return }
+    if (Test-PythonScriptRunning $scriptName) { return }
+    Write-LaunchLog "Launching $scriptName on port $port..."
+    Start-Process $pythonExe -WindowStyle Hidden `
+        -WorkingDirectory $jarvisDir `
+        -ArgumentList @("-u", $scriptPath) `
+        -RedirectStandardOutput (Join-Path $logDir "$logPrefix.out.log") `
+        -RedirectStandardError (Join-Path $logDir "$logPrefix.err.log")
+}
+
 function Start-Neo4jIfNeeded {
-    if (Test-PortOpen 7687) {
-        return
-    }
+    if (Test-PortOpen 7687) { return }
 
     $neo4jHome = $env:NEO4J_HOME
     if (-not $neo4jHome) {
@@ -124,7 +152,7 @@ $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
 Ensure-TrayRunning
 
-if ((Test-PortOpen 3000) -and (Test-PortOpen 8095)) {
+if ((Test-PortOpen 3000) -and (Test-PortOpen $apiPort) -and (Test-PortOpen $upgPort) -and (Test-PortOpen $wsPort)) {
     Start-LlamaIfNeeded
     Start-Neo4jIfNeeded
     Write-LaunchLog "Already running; opening browser immediately."
@@ -133,7 +161,12 @@ if ((Test-PortOpen 3000) -and (Test-PortOpen 8095)) {
 }
 
 $createdNew = $false
-$mutex = New-Object System.Threading.Mutex($true, "JarvisWebStartupMutex", [ref]$createdNew)
+$mutex = New-Object System.Threading.Mutex($false, "JarvisWebStartupMutex")
+try {
+    $createdNew = $mutex.WaitOne(0, $false)
+} catch [System.Threading.AbandonedMutexException] {
+    $createdNew = $true
+}
 if (-not $createdNew) {
     Write-LaunchLog "Startup already in progress; ignoring duplicate trigger."
     if (-not $AutoBoot) {
@@ -144,7 +177,7 @@ if (-not $createdNew) {
 
 try {
     $modeLabel = if ($AutoBoot) { "AutoBoot login start" } else { "Manual start" }
-    Write-LaunchLog "$modeLabel initiated."
+    Write-LaunchLog "$modeLabel initiated (python=$pythonExe)."
 
     if ($AutoBoot) {
         $onAC = $true
@@ -162,14 +195,14 @@ try {
         )
     }
 
-    # STAGE 1: Start Open WebUI (3000) and Jarvis API (8095) FIRST with full SSD bandwidth
+    # STAGE 1: Start Open WebUI (3000) and Jarvis APIs (8095, 8096, 8765) FIRST with full SSD bandwidth
     if (-not (Test-PortOpen 3000)) {
         $openWebuiExe = Join-Path $env:USERPROFILE ".local\bin\open-webui.exe"
         if (-not (Test-Path $openWebuiExe)) {
             $cmd = Get-Command open-webui -ErrorAction SilentlyContinue
             if ($cmd) { $openWebuiExe = $cmd.Source }
         }
-        if (Test-Path $openWebuiExe) {
+        if ($openWebuiExe -and (Test-Path $openWebuiExe)) {
             Write-LaunchLog "Stage 1: Launching open-webui.exe on 3000..."
             Start-Process $openWebuiExe -WindowStyle Hidden `
                 -WorkingDirectory $webuiDir `
@@ -178,28 +211,27 @@ try {
                 -RedirectStandardError (Join-Path $logDir "open_webui.err.log")
         } else {
             $uvxCmd = Get-Command uvx -ErrorAction SilentlyContinue
-            Write-LaunchLog "Stage 1: Launching uvx open-webui on 3000..."
-            Start-Process $uvxCmd.Source -WindowStyle Hidden `
-                -WorkingDirectory $webuiDir `
-                -ArgumentList @("--python", "3.12", "open-webui", "serve", "--host", "127.0.0.1", "--port", "3000") `
-                -RedirectStandardOutput (Join-Path $logDir "open_webui.out.log") `
-                -RedirectStandardError (Join-Path $logDir "open_webui.err.log")
+            if ($uvxCmd) {
+                Write-LaunchLog "Stage 1: Launching uvx open-webui on 3000..."
+                Start-Process $uvxCmd.Source -WindowStyle Hidden `
+                    -WorkingDirectory $webuiDir `
+                    -ArgumentList @("--python", "3.12", "open-webui", "serve", "--host", "127.0.0.1", "--port", "3000") `
+                    -RedirectStandardOutput (Join-Path $logDir "open_webui.out.log") `
+                    -RedirectStandardError (Join-Path $logDir "open_webui.err.log")
+            } else {
+                Write-LaunchLog "Neither open-webui.exe nor uvx found on PATH; skipping Open WebUI launch."
+            }
         }
     }
 
-    if (-not (Test-PortOpen 8095)) {
-        Write-LaunchLog "Stage 1: Launching jarvis_api.py on 8095..."
-        Start-Process $pythonExe -WindowStyle Hidden `
-            -WorkingDirectory $jarvisDir `
-            -ArgumentList @("-u", (Join-Path $jarvisDir "jarvis_api.py")) `
-            -RedirectStandardOutput (Join-Path $logDir "jarvis_api.out.log") `
-            -RedirectStandardError (Join-Path $logDir "jarvis_api.err.log")
-    }
+    Start-PythonService "jarvis_api.py" $apiPort "jarvis_api"
+    Start-PythonService "jarvis_upgrades_server.py" $upgPort "jarvis_upgrades"
+    Start-PythonService "jarvis_bridge.py" $wsPort "jarvis_bridge"
 
-    # Wait up to 90s for Stage 1 (WebUI + API) without SSD contention from llama/Neo4j
+    # Wait up to 90s for Stage 1 (WebUI + Core API) without SSD contention from llama/Neo4j
     $stage1Ready = $false
     for ($i = 0; $i -lt 90; $i++) {
-        if ((Test-PortOpen 3000) -and (Test-PortOpen 8095)) {
+        if ((Test-PortOpen 3000) -and (Test-PortOpen $apiPort)) {
             $stage1Ready = $true
             break
         }
@@ -212,8 +244,8 @@ try {
         Start-Process "http://127.0.0.1:3000"
     } else {
         $p3000 = Test-PortOpen 3000
-        $p8095 = Test-PortOpen 8095
-        Write-LaunchLog "Stage 1 partial/timeout after ${s1Elapsed}s ($modeLabel): 3000=$p3000, 8095=$p8095"
+        $pApi = Test-PortOpen $apiPort
+        Write-LaunchLog "Stage 1 partial/timeout after ${s1Elapsed}s ($modeLabel): 3000=$p3000, $apiPort=$pApi"
     }
 
     # STAGE 2: Now launch MiniCPM-o (8080) and Neo4j (7687) cleanly without starving UI startup

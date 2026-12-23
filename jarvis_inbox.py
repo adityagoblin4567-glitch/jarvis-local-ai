@@ -2,50 +2,31 @@ import base64
 import html
 import os
 import re
+import urllib.parse
+import webbrowser
 from email.mime.text import MIMEText
 from email.utils import parseaddr
 
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
-from googleapiclient.discovery import build
+from jarvis_google_auth import get_google_service
 
 BASE_DIR = os.path.dirname(__file__)
 CREDS_PATH = os.path.join(BASE_DIR, "credentials.json")
 TOKEN_PATH = os.path.join(BASE_DIR, "gmail_token.json")
 
 SCOPES = [
-    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/gmail.readonly",
     "https://www.googleapis.com/auth/gmail.send",
 ]
 
-_SERVICE = None
-
 
 def get_gmail_service():
-    global _SERVICE
-    if _SERVICE is not None:
-        return _SERVICE
-
-    creds = None
-    if os.path.exists(TOKEN_PATH):
-        creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
-
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
-            if not os.path.exists(CREDS_PATH):
-                raise FileNotFoundError(
-                    f"Missing {CREDS_PATH}. Download Desktop OAuth JSON from Google Cloud Console."
-                )
-            flow = InstalledAppFlow.from_client_secrets_file(CREDS_PATH, SCOPES)
-            creds = flow.run_local_server(port=0)
-        with open(TOKEN_PATH, "w", encoding="utf-8") as f:
-            f.write(creds.to_json())
-
-    _SERVICE = build("gmail", "v1", credentials=creds)
-    return _SERVICE
+    return get_google_service(
+        "gmail",
+        "v1",
+        token_path=TOKEN_PATH,
+        scopes=SCOPES,
+        client_secrets_path=CREDS_PATH,
+    )
 
 
 def _decode_b64(data: str) -> str:
@@ -98,6 +79,10 @@ def _extract_body(payload: dict) -> str:
     return ""
 
 
+def _sanitize_header(value: str) -> str:
+    return re.sub(r"[\r\n]+", " ", str(value or "")).strip()
+
+
 def fetch_emails(limit: int = 8, query: str = "in:inbox") -> list[dict]:
     service = get_gmail_service()
     res = service.users().messages().list(userId="me", q=query, maxResults=limit).execute()
@@ -136,27 +121,31 @@ def fetch_emails(limit: int = 8, query: str = "in:inbox") -> list[dict]:
 
 
 def send_email(to: str, subject: str, body: str) -> dict:
+    clean_to = _sanitize_header(to)
+    if "@" not in clean_to:
+        raise ValueError(f"Invalid recipient email address: {clean_to!r}")
     service = get_gmail_service()
     msg = MIMEText(body, "plain", "utf-8")
-    msg["To"] = to
-    msg["Subject"] = subject
+    msg["To"] = clean_to
+    msg["Subject"] = _sanitize_header(subject)
     raw = base64.urlsafe_b64encode(msg.as_bytes()).decode("utf-8")
     return service.users().messages().send(userId="me", body={"raw": raw}).execute()
 
 
 def reply_to_email(original: dict, reply_body: str) -> dict:
     service = get_gmail_service()
-    subj = original.get("subject") or ""
+    subj = _sanitize_header(original.get("subject") or "")
     if not subj.lower().startswith("re:"):
         subj = f"Re: {subj}"
 
     msg = MIMEText(reply_body, "plain", "utf-8")
-    msg["To"] = original["reply_email"]
+    msg["To"] = _sanitize_header(original["reply_email"])
     msg["Subject"] = subj
     if original.get("message_id_header"):
-        msg["In-Reply-To"] = original["message_id_header"]
-        refs = (original.get("references") or "").strip()
-        msg["References"] = f"{refs} {original['message_id_header']}".strip()
+        mid = _sanitize_header(original["message_id_header"])
+        msg["In-Reply-To"] = mid
+        refs = _sanitize_header(original.get("references") or "")
+        msg["References"] = f"{refs} {mid}".strip()
 
     raw = base64.urlsafe_b64encode(msg.as_bytes()).decode("utf-8")
     payload = {"raw": raw}
@@ -165,20 +154,10 @@ def reply_to_email(original: dict, reply_body: str) -> dict:
     return service.users().messages().send(userId="me", body=payload).execute()
 
 
-if __name__ == "__main__":
-    print("Authenticating with Gmail...")
-    items = fetch_emails(limit=5)
-    print(f"Connected. Latest {len(items)} inbox emails:\n")
-    for i, m in enumerate(items, 1):
-        tag = "[UNREAD] " if m["is_unread"] else ""
-        print(f"{i}. {tag}{m['sender_name']} <{m['sender_email']}> | {m['subject']}")
-        print(f"   {m['snippet'][:110]}\n")
 def open_email(target: dict | str, account_index: int = 0) -> str:
     """Open a Gmail message/thread (or search query) in the default browser."""
-    import urllib.parse, webbrowser
-
     if isinstance(target, dict):
-        msg_id = target.get("threadId") or target.get("id") or ""
+        msg_id = target.get("thread_id") or target.get("threadId") or target.get("id") or ""
         if msg_id:
             url = f"https://mail.google.com/mail/u/{account_index}/#inbox/{msg_id}"
         else:
@@ -193,3 +172,13 @@ def open_email(target: dict | str, account_index: int = 0) -> str:
 
     webbrowser.open(url)
     return url
+
+
+if __name__ == "__main__":
+    print("Authenticating with Gmail...")
+    items = fetch_emails(limit=5)
+    print(f"Connected. Latest {len(items)} inbox emails:\n")
+    for i, m in enumerate(items, 1):
+        tag = "[UNREAD] " if m["is_unread"] else ""
+        print(f"{i}. {tag}{m['sender_name']} <{m['sender_email']}> | {m['subject']}")
+        print(f"   {m['snippet'][:110]}\n")

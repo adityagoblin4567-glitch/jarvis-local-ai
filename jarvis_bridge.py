@@ -7,16 +7,19 @@ through jarvis_upgrades_server.py (:8096).
 """
 from __future__ import annotations
 
-import jarvis_security
-
 import asyncio
 import json
 import os
+import re
 import time
 import urllib.parse
 import urllib.request
 
 import psutil
+
+import jarvis_security
+from jarvis_config import get_int
+from jarvis_utils import get_logger
 
 try:
     from websockets.asyncio.server import serve as ws_serve
@@ -24,14 +27,21 @@ except ImportError:
     from websockets import serve as ws_serve
 
 HOST = "127.0.0.1"
-WS_PORT = 8765
-API_BASE = "http://127.0.0.1:8095"
-UPG_BASE = "http://127.0.0.1:8096"
+WS_PORT = get_int("JARVIS_WS_PORT", 8765)
+API_BASE = f"http://127.0.0.1:{get_int('JARVIS_API_PORT', 8095)}"
+UPG_BASE = f"http://127.0.0.1:{get_int('UPGRADES_PORT', 8096)}"
 LLAMA_PROPS_URL = "http://127.0.0.1:8080/props"
 
 CLIENTS = set()
 HAND_CLIENTS = set()
 LAST_HAND_TS = 0.0
+_BG_TASKS: set[asyncio.Task] = set()
+_log = get_logger("JarvisBridge")
+
+_SPAWN_3D_RE = re.compile(
+    r"\b(?:make|show|open|launch|spawn|build|create)\b.*\b(?:3d\s*hologram|hologram\s*lab|robotic\s*arm|roboarm|3d\s*drone|arc\s*reactor)\b",
+    re.IGNORECASE,
+)
 
 try:
     psutil.cpu_percent(interval=None)
@@ -65,7 +75,7 @@ def _fetch_telemetry_sync() -> dict:
         data["hand_online"] = bool(HAND_CLIENTS) or (time.time() - LAST_HAND_TS) < 3.0 or bool(data.get("hand_online"))
         return data
     except Exception as e:
-        print(f"[JarvisBridge] /hud/telemetry fetch failed: {e}", flush=True)
+        _log.debug("/hud/telemetry fetch failed: %s", e)
         vm = psutil.virtual_memory()
         llama_online = False
         llama_sleeping = None
@@ -97,8 +107,8 @@ def _fetch_telemetry_sync() -> dict:
 async def _safe_send(ws, obj: dict):
     try:
         await ws.send(json.dumps(obj))
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.debug("WS send failed: %s", exc)
 
 
 async def _broadcast(obj: dict, exclude=None):
@@ -108,6 +118,19 @@ async def _broadcast(obj: dict, exclude=None):
     targets = [c for c in list(CLIENTS) if c is not exclude]
     if targets:
         await asyncio.gather(*(c.send(raw) for c in targets), return_exceptions=True)
+
+
+def _track_task(task: asyncio.Task) -> None:
+    _BG_TASKS.add(task)
+
+    def _done(t: asyncio.Task) -> None:
+        _BG_TASKS.discard(t)
+        if not t.cancelled():
+            exc = t.exception()
+            if exc is not None:
+                _log.warning("Unhandled bridge task error: %s", exc)
+
+    task.add_done_callback(_done)
 
 
 async def _handle_message(ws, msg: dict):
@@ -134,7 +157,11 @@ async def _handle_message(ws, msg: dict):
         return
 
     if mtype in ("open_pdfs", "open_chat", "set_panel", "voice_level", "spawn_3d", "open_briefing", "3d_cmd", "ring_light"):
-        await _broadcast(msg, exclude=ws)
+        safe_msg = {"type": mtype}
+        for k in ("model", "panel", "level", "text", "mode"):
+            if k in msg and isinstance(msg[k], (str, int, float, bool)):
+                safe_msg[k] = msg[k]
+        await _broadcast(safe_msg, exclude=ws)
         return
 
     if mtype == "get_telemetry":
@@ -144,7 +171,10 @@ async def _handle_message(ws, msg: dict):
 
     if mtype == "get_graph":
         topic = urllib.parse.quote(str(msg.get("topic") or ""))
-        limit = int(msg.get("limit") or 60)
+        try:
+            limit = max(1, min(120, int(msg.get("limit") or 60)))
+        except (TypeError, ValueError):
+            limit = 60
         try:
             data = await asyncio.to_thread(_http_json, "GET", f"{API_BASE}/hud/graph?limit={limit}&topic={topic}", None, 5.0)
             await _safe_send(ws, {"type": "graph", "data": data})
@@ -153,13 +183,16 @@ async def _handle_message(ws, msg: dict):
         return
 
     if mtype == "ask":
-        messages = msg.get("messages") or [{"role": "user", "content": str(msg.get("text") or "")}]
+        raw_msgs = msg.get("messages")
+        if isinstance(raw_msgs, list) and raw_msgs:
+            messages = [m for m in raw_msgs if isinstance(m, dict)]
+        else:
+            messages = [{"role": "user", "content": str(msg.get("text") or "")}]
         prompt = str(msg.get("text") or (messages[-1].get("content") if messages else ""))
         provider = str(msg.get("provider") or "auto").lower()
 
-        # Voice/chat shortcut: "make a 3d hologram of robo..." opens the Three.js 3D Lab
-        low = prompt.lower()
-        if any(k in low for k in ("3d hologram", "robotic arm", "robogum", "roboarm")):
+        if _SPAWN_3D_RE.search(prompt):
+            low = prompt.lower()
             model = "drone" if "drone" in low else ("reactor" if "reactor" in low else "roboarm")
             await _broadcast({"type": "spawn_3d", "model": model})
             await _broadcast({"type": "reply", "reply": f"Launching interactive 3D hologram: **{model}**.", "meta": "3D LAB", "force_panel": False})
@@ -167,20 +200,29 @@ async def _handle_message(ws, msg: dict):
 
         await _broadcast({"type": "status", "thinking": True})
         try:
-            # Prefer hybrid router (:8096) for auto/gemini/claude; fall back directly to :8095
-            if provider in ("gemini", "claude", "auto") and _check_upgrades_online():
+            upgrades_up = await asyncio.to_thread(_check_upgrades_online)
+            if provider in ("gemini", "claude", "auto") and upgrades_up:
                 res = await asyncio.to_thread(
-                    _http_json, "POST", f"{UPG_BASE}/hud/route",
+                    _http_json,
+                    "POST",
+                    f"{UPG_BASE}/hud/route",
                     {"prompt": prompt, "provider": provider, "use_search": True, "messages": messages},
                     180.0,
                 )
                 if res.get("ok"):
                     meta = f"JARVIS // {str(res.get('provider', 'local')).upper()}"
-                    await _broadcast({"type": "reply", "reply": res.get("reply_with_citations") or res.get("reply", ""), "meta": meta, "force_panel": len(res.get("reply", "")) > 240})
+                    await _broadcast({
+                        "type": "reply",
+                        "reply": res.get("reply_with_citations") or res.get("reply", ""),
+                        "meta": meta,
+                        "force_panel": len(res.get("reply", "")) > 240,
+                    })
                     return
 
             res = await asyncio.to_thread(
-                _http_json, "POST", f"{API_BASE}/v1/chat/completions",
+                _http_json,
+                "POST",
+                f"{API_BASE}/v1/chat/completions",
                 {"model": "jarvis-local", "stream": False, "messages": messages},
                 180.0,
             )
@@ -199,7 +241,9 @@ async def _handle_message(ws, msg: dict):
         await _broadcast({"type": "status", "thinking": True})
         try:
             res = await asyncio.to_thread(
-                _http_json, "POST", f"{API_BASE}/hud/ask_pdf",
+                _http_json,
+                "POST",
+                f"{API_BASE}/hud/ask_pdf",
                 {"path": path, "prompt": prompt},
                 180.0,
             )
@@ -246,11 +290,11 @@ async def _handler(websocket, *args):
             try:
                 msg = json.loads(raw)
                 if isinstance(msg, dict):
-                    asyncio.create_task(_handle_message(websocket, msg))
-            except Exception:
-                pass
-    except Exception:
-        pass
+                    _track_task(asyncio.create_task(_handle_message(websocket, msg)))
+            except json.JSONDecodeError:
+                _log.debug("Ignoring malformed WS JSON payload")
+    except Exception as exc:
+        _log.debug("WS connection closed with error: %s", exc)
     finally:
         CLIENTS.discard(websocket)
         if websocket in HAND_CLIENTS:
@@ -269,9 +313,14 @@ async def _telemetry_loop():
 
 
 async def main():
-    print(f"[JarvisBridge] WebSocket bridge listening on ws://{HOST}:{WS_PORT} (core :8095 | upgrades :8096)", flush=True)
-    async with ws_serve(_handler, HOST, WS_PORT, max_size=8 * 1024 * 1024,
-                        origins=[*jarvis_security.ALLOWED_ORIGINS, None]):
+    _log.info("WebSocket bridge listening on ws://%s:%d (core %s | upgrades %s)", HOST, WS_PORT, API_BASE, UPG_BASE)
+    async with ws_serve(
+        _handler,
+        HOST,
+        WS_PORT,
+        max_size=8 * 1024 * 1024,
+        origins=list(jarvis_security.ALLOWED_ORIGINS),
+    ):
         await _telemetry_loop()
 
 
@@ -279,4 +328,4 @@ if __name__ == "__main__":
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
-        print("\n[JarvisBridge] Stopped.")
+        _log.info("Stopped.")
