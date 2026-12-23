@@ -1,13 +1,35 @@
-﻿$ErrorActionPreference = "SilentlyContinue"
+param(
+    [ValidateSet("Fullscreen", "Maximized", "Windowed")]
+    [string]$Mode = "Fullscreen",
+    [switch]$Briefing,
+    [switch]$Lab3D
+)
+
+$ErrorActionPreference = "SilentlyContinue"
 $jarvisDir = "C:\Users\HP\jarvis"
 $logsDir   = Join-Path $jarvisDir "logs"
 $py        = "C:\Users\HP\jev\frida-env\Scripts\python.exe"
-$hudUrl    = "http://127.0.0.1:8095/hud"
-$healthUrl = "http://127.0.0.1:8095/health"
+$healthApi = "http://127.0.0.1:8095/health"
+$healthUpg = "http://127.0.0.1:8096/health"
+$tsFile    = Join-Path $logsDir "last_hud_launch.txt"
 New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
 
-# Bring HUD to front if already open
-Add-Type @"
+# Build target URL
+$hudUrl = "http://127.0.0.1:8095/hud"
+$qs = @()
+if ($Briefing) { $qs += "briefing=1" }
+if ($Lab3D)    { $qs += "lab3d=1" }
+if ($qs.Count -gt 0) { $hudUrl += "?" + ($qs -join "&") }
+
+$mutex = New-Object System.Threading.Mutex($false, "Local\JarvisHudLauncherMutex")
+$ownsMutex = $false
+
+try {
+    try { $ownsMutex = $mutex.WaitOne(0, $false) }
+    catch [System.Threading.AbandonedMutexException] { $ownsMutex = $true }
+    if (-not $ownsMutex) { exit 0 }
+
+    Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public class WinFocus {
@@ -15,74 +37,109 @@ public class WinFocus {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
 }
 "@
-$existingHud = Get-Process -ErrorAction SilentlyContinue | Where-Object {
-    $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like "*JARVIS // HOLOGRAM*"
-} | Select-Object -First 1
 
-if ($existingHud) {
-    [WinFocus]::ShowWindow($existingHud.MainWindowHandle, 9) | Out-Null
-    [WinFocus]::SetForegroundWindow($existingHud.MainWindowHandle) | Out-Null
-    exit 0
-}
+    $existingHud = Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.MainWindowHandle -ne 0 -and $_.ProcessName -match "^(brave|msedge|chrome)$" -and $_.MainWindowTitle -match "J\.?A\.?R\.?V\.?I\.?S|HOLOGRAM"
+    } | Select-Object -First 1
 
-function Test-JarvisApi {
-    try {
-        $r = Invoke-RestMethod -Uri $healthUrl -TimeoutSec 2
-        return ($r.status -eq "ok")
-    } catch { return $false }
-}
-
-# Start jarvis_api.py (:8095) and llama (:8080) if offline
-if (-not (Test-JarvisApi)) {
-    $apiRunning = Get-CimInstance Win32_Process | Where-Object {
-        $_.Name -match "python" -and $_.CommandLine -match "jarvis_api\.py"
-    }
-    if (-not $apiRunning) {
-        Start-Process -FilePath $py `
-            -ArgumentList @("-u", (Join-Path $jarvisDir "jarvis_api.py")) `
-            -WorkingDirectory $jarvisDir `
-            -WindowStyle Hidden `
-            -RedirectStandardOutput (Join-Path $logsDir "jarvis_api.out.log") `
-            -RedirectStandardError (Join-Path $logsDir "jarvis_api.err.log")
+    if ($existingHud) {
+        # SW_MAXIMIZE (3) ensures refocus pops up full-size instead of tiny restored window (#16)
+        $swCmd = if ($Mode -eq "Windowed") { 9 } else { 3 }
+        [WinFocus]::ShowWindow($existingHud.MainWindowHandle, $swCmd) | Out-Null
+        [WinFocus]::SetForegroundWindow($existingHud.MainWindowHandle) | Out-Null
+        exit 0
     }
 
-    $llamaRunning = Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^llama" }
-    $llamaScript  = Join-Path $jarvisDir "start_llama.ps1"
-    if (-not $llamaRunning -and (Test-Path $llamaScript)) {
-        Start-Process "powershell.exe" -WindowStyle Hidden `
-            -ArgumentList @("-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", $llamaScript)
+    # 5-second debounce while Brave/Edge renders the window (prevents double-open)
+    $nowUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    if (Test-Path $tsFile) {
+        $lastUnix = 0L
+        [long]::TryParse((Get-Content $tsFile -Raw).Trim(), [ref]$lastUnix) | Out-Null
+        if (($nowUnix - $lastUnix) -lt 5) { exit 0 }
     }
 
-    for ($i = 0; $i -lt 35; $i++) {
-        if (Test-JarvisApi) { break }
-        Start-Sleep -Seconds 1
+    function Test-UrlOk([string]$url) {
+        try {
+            $r = Invoke-RestMethod -Uri $url -TimeoutSec 2
+            return ($r.status -eq "ok" -or $r.ok -eq $true)
+        } catch { return $false }
     }
-}
 
-# Start lean WebSocket bridge (:8765) if not already running
-$bridgeRunning = Get-CimInstance Win32_Process | Where-Object {
-    $_.Name -match "python" -and $_.CommandLine -match "jarvis_bridge\.py"
-}
-if (-not $bridgeRunning -and (Test-Path (Join-Path $jarvisDir "jarvis_bridge.py"))) {
-    Start-Process -FilePath $py `
-        -ArgumentList @("-u", (Join-Path $jarvisDir "jarvis_bridge.py")) `
-        -WorkingDirectory $jarvisDir `
-        -WindowStyle Hidden `
-        -RedirectStandardOutput (Join-Path $logsDir "jarvis_bridge.out.log") `
-        -RedirectStandardError (Join-Path $logsDir "jarvis_bridge.err.log")
-}
+    # 1. Ensure jarvis_api.py (:8095) + llama (:8080)
+    if (-not (Test-UrlOk $healthApi)) {
+        $apiRunning = Get-CimInstance Win32_Process | Where-Object {
+            $_.Name -match "python" -and $_.CommandLine -match "jarvis_api\.py"
+        }
+        if (-not $apiRunning -and (Test-Path (Join-Path $jarvisDir "jarvis_api.py"))) {
+            Start-Process -FilePath $py -ArgumentList @("-u", (Join-Path $jarvisDir "jarvis_api.py")) `
+                -WorkingDirectory $jarvisDir -WindowStyle Hidden `
+                -RedirectStandardOutput (Join-Path $logsDir "jarvis_api.out.log") `
+                -RedirectStandardError  (Join-Path $logsDir "jarvis_api.err.log")
+        }
+        $llamaRunning = Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^llama" }
+        $llamaScript  = Join-Path $jarvisDir "start_llama.ps1"
+        if (-not $llamaRunning -and (Test-Path $llamaScript)) {
+            Start-Process "powershell.exe" -WindowStyle Hidden `
+                -ArgumentList @("-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", $llamaScript)
+        }
+        for ($i = 0; $i -lt 35; $i++) {
+            if (Test-UrlOk $healthApi) { break }
+            Start-Sleep -Seconds 1
+        }
+    }
 
-# Open Hologram HUD in a clean frameless app window
-$brave = @(
-    "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe",
-    "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe"
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
-$edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+    # 2. Ensure Phase 1-4 companion microservice (:8096)
+    if (-not (Test-UrlOk $healthUpg)) {
+        $upgScript = Join-Path $jarvisDir "jarvis_upgrades_server.py"
+        $upgRunning = Get-CimInstance Win32_Process | Where-Object {
+            $_.Name -match "python" -and $_.CommandLine -match "jarvis_upgrades_server\.py"
+        }
+        if (-not $upgRunning -and (Test-Path $upgScript)) {
+            Start-Process -FilePath $py -ArgumentList @("-u", $upgScript) `
+                -WorkingDirectory $jarvisDir -WindowStyle Hidden `
+                -RedirectStandardOutput (Join-Path $logsDir "jarvis_upgrades.out.log") `
+                -RedirectStandardError  (Join-Path $logsDir "jarvis_upgrades.err.log")
+        }
+    }
 
-if ($brave) {
-    Start-Process -FilePath $brave -ArgumentList @("--app=$hudUrl", "--window-size=1280,760")
-} elseif (Test-Path $edge) {
-    Start-Process -FilePath $edge -ArgumentList @("--app=$hudUrl", "--window-size=1280,760")
-} else {
-    Start-Process $hudUrl
+    # 3. Ensure lean WebSocket bridge (:8765)
+    $bridgeScript = Join-Path $jarvisDir "jarvis_bridge.py"
+    $bridgeRunning = Get-CimInstance Win32_Process | Where-Object {
+        $_.Name -match "python" -and $_.CommandLine -match "jarvis_bridge\.py"
+    }
+    if (-not $bridgeRunning -and (Test-Path $bridgeScript)) {
+        Start-Process -FilePath $py -ArgumentList @("-u", $bridgeScript) `
+            -WorkingDirectory $jarvisDir -WindowStyle Hidden `
+            -RedirectStandardOutput (Join-Path $logsDir "jarvis_bridge.out.log") `
+            -RedirectStandardError  (Join-Path $logsDir "jarvis_bridge.err.log")
+    }
+
+    Set-Content -Path $tsFile -Value ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) -Encoding ASCII
+
+    # 4. Launch HUD window in Fullscreen / Maximized mode (#16)
+    $brave = @(
+        "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe",
+        "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+
+    $winArgs = @("--app=$hudUrl")
+    if ($Mode -eq "Fullscreen") {
+        $winArgs += "--start-fullscreen"
+    } elseif ($Mode -eq "Maximized") {
+        $winArgs += "--start-maximized"
+    } else {
+        $winArgs += "--window-size=1280,760"
+    }
+
+    if ($brave) {
+        Start-Process -FilePath $brave -ArgumentList $winArgs
+    } elseif (Test-Path $edge) {
+        Start-Process -FilePath $edge -ArgumentList $winArgs
+    } else {
+        Start-Process $hudUrl
+    }
+} finally {
+    if ($ownsMutex) { try { $mutex.ReleaseMutex() } catch {} }
+    $mutex.Dispose()
 }

@@ -1,0 +1,2049 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JARVIS // 3D HOLOGRAM CO-PILOT WORKBENCH</title>
+  <style>
+    :root {
+      --bg: #020912;
+      --panel: rgba(4, 18, 32, 0.88);
+      --cyan: #38f3ff;
+      --cyan-dim: rgba(56, 243, 255, 0.28);
+      --green: #6ee7b7;
+      --amber: #f59e0b;
+      --red: #ff5b6e;
+      --purple: #c084fc;
+      --text: #d9f7ff;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden; user-select: none;
+      background: radial-gradient(circle at 50% 45%, #062136 0%, #020912 68%);
+      color: var(--text); font: 11px "Consolas", "Courier New", monospace;
+    }
+    #scene { width: 100%; height: 100%; display: block; cursor: grab; }
+    #scene.build-hover { cursor: pointer; }
+    #scene.build-grab { cursor: grabbing; }
+
+    .topbar {
+      position: fixed; top: 10px; left: 12px; right: 12px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      pointer-events: none; z-index: 25;
+    }
+    .top-group { display: flex; align-items: center; gap: 6px; pointer-events: auto; flex-wrap: wrap; }
+    .badge {
+      background: var(--panel); border: 1px solid var(--cyan-dim);
+      padding: 6px 10px; letter-spacing: 0.12em; font-size: 10px;
+      border-radius: 3px; color: var(--cyan);
+      box-shadow: 0 0 14px rgba(56,243,255,0.14);
+    }
+    .badge.ok { border-color: var(--green); color: var(--green); }
+    .badge.locked { border-color: var(--amber); color: var(--amber); }
+    .badge.rotate { border-color: var(--purple); color: var(--purple); }
+
+    .mode-switch {
+      display: flex; background: var(--panel); border: 1px solid var(--cyan-dim);
+      border-radius: 4px; overflow: hidden;
+    }
+    .mode-switch button {
+      border: none; border-radius: 0; padding: 6px 10px; font-weight: bold;
+    }
+    .mode-switch button.active {
+      background: rgba(56,243,255,0.28); color: #fff;
+      box-shadow: inset 0 -2px 0 var(--cyan);
+    }
+    .mode-switch button.unified.active {
+      background: rgba(110,231,183,0.28); color: #fff;
+      box-shadow: inset 0 -2px 0 var(--green);
+    }
+    .mode-switch button.build.active {
+      background: rgba(245,158,11,0.26); color: #fff;
+      box-shadow: inset 0 -2px 0 var(--amber);
+    }
+
+    .panel {
+      position: fixed; top: 52px; width: 244px;
+      background: var(--panel); border: 1px solid var(--cyan-dim);
+      border-radius: 4px; padding: 10px; z-index: 20;
+      max-height: calc(100vh - 104px); overflow-y: auto;
+    }
+    #leftPanel { left: 12px; }
+    #rightPanel { right: 12px; width: 254px; }
+    .panel h3 {
+      font-size: 10px; letter-spacing: 0.15em; color: var(--cyan);
+      margin: 10px 0 7px; border-bottom: 1px solid var(--cyan-dim); padding-bottom: 4px;
+    }
+    .panel h3:first-child { margin-top: 0; }
+    .row { margin-bottom: 7px; }
+    .row label {
+      display: flex; justify-content: space-between; font-size: 10px;
+      letter-spacing: 0.08em; margin-bottom: 3px; color: #a7e8f5;
+    }
+    input[type="range"] { width: 100%; accent-color: var(--cyan); cursor: pointer; }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+    button {
+      background: rgba(56,243,255,0.08); color: var(--cyan);
+      border: 1px solid var(--cyan-dim); padding: 5px 8px;
+      font: 10px "Consolas", monospace; letter-spacing: 0.08em;
+      cursor: pointer; border-radius: 3px; transition: 0.14s;
+    }
+    button:hover, button.active {
+      background: rgba(56,243,255,0.22); border-color: var(--cyan);
+      box-shadow: 0 0 10px rgba(56,243,255,0.28);
+    }
+    button.green { border-color: rgba(110,231,183,0.48); color: var(--green); }
+    button.green:hover, button.green.active { background: rgba(110,231,183,0.22); border-color: var(--green); }
+    button.amber { border-color: rgba(245,158,11,0.5); color: var(--amber); }
+    button.amber:hover, button.amber.active { background: rgba(245,158,11,0.22); border-color: var(--amber); }
+    button.red { border-color: rgba(255,91,110,0.55); color: var(--red); }
+    button.red:hover { background: rgba(255,91,110,0.22); border-color: var(--red); }
+    button.voice-live {
+      background: rgba(110,231,183,0.24); border-color: var(--green); color: #fff;
+      box-shadow: 0 0 12px rgba(110,231,183,0.42);
+    }
+    button.copilot-btn {
+      background: rgba(56,243,255,0.16); border-color: var(--green); color: var(--green);
+      font-weight: bold; padding: 6px 10px;
+    }
+    button.copilot-btn.live {
+      background: rgba(110,231,183,0.28); color: #fff;
+      box-shadow: 0 0 16px rgba(110,231,183,0.48);
+    }
+
+    .palette-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+    .palette-grid button { text-align: left; padding: 6px 7px; font-size: 10px; }
+
+    .color-dots { display: flex; gap: 6px; margin-top: 5px; }
+    .cdot {
+      width: 17px; height: 17px; border-radius: 50%; cursor: pointer;
+      border: 1px solid rgba(255,255,255,0.45); transition: transform 0.12s;
+    }
+    .cdot:hover { transform: scale(1.2); }
+
+    #partInspector {
+      border: 1px solid rgba(110,231,183,0.35); background: rgba(6, 26, 40, 0.72);
+      border-radius: 4px; padding: 8px; margin-bottom: 8px;
+    }
+    #partInspector.empty { opacity: 0.62; border-color: var(--cyan-dim); }
+    .sel-title { color: var(--green); font-weight: bold; margin-bottom: 4px; letter-spacing: 0.1em; }
+    .sel-meta { font-size: 10px; color: #a7e8f5; margin-bottom: 6px; line-height: 1.4; }
+
+    #zoneBanner {
+      position: fixed; top: 82px; left: 50%; transform: translateX(-50%);
+      background: rgba(4, 22, 36, 0.92); border: 1px solid var(--green);
+      color: var(--green); padding: 6px 14px; border-radius: 4px;
+      font-size: 11px; letter-spacing: 0.12em; z-index: 30;
+      display: none; pointer-events: none;
+      box-shadow: 0 0 18px rgba(110,231,183,0.3);
+    }
+    #zoneBanner.show { display: block; }
+    #zoneBanner.trash { border-color: var(--red); color: var(--red); }
+    #zoneBanner.shelf { border-color: var(--amber); color: var(--amber); }
+    #zoneBanner.rotate { border-color: var(--purple); color: var(--purple); }
+
+    #voicePill {
+      position: fixed; top: 50px; left: 50%; transform: translateX(-50%);
+      background: rgba(4, 20, 34, 0.92); border: 1px solid var(--cyan);
+      color: var(--cyan); padding: 4px 12px; border-radius: 999px;
+      font-size: 10px; letter-spacing: 0.11em; z-index: 28;
+      display: none; pointer-events: none;
+      box-shadow: 0 0 14px rgba(56,243,255,0.28);
+    }
+    #voicePill.show { display: block; }
+    #voicePill.listening { border-color: var(--green); color: var(--green); }
+
+    #airCursor {
+      position: fixed; width: 34px; height: 34px; margin: -17px 0 0 -17px;
+      border: 2px solid var(--cyan); border-radius: 50%;
+      pointer-events: none; z-index: 40; display: none;
+      box-shadow: 0 0 14px rgba(56,243,255,0.65), inset 0 0 8px rgba(56,243,255,0.35);
+      transition: border-color 0.08s, transform 0.08s;
+    }
+    #airCursor::after {
+      content: ""; position: absolute; left: 50%; top: 50%;
+      width: 6px; height: 6px; margin: -3px 0 0 -3px;
+      background: var(--cyan); border-radius: 50%;
+    }
+    #airCursor.hover { border-color: var(--green); transform: scale(1.18); }
+    #airCursor.grabbing {
+      border-color: var(--amber); background: rgba(245,158,11,0.18);
+      transform: scale(0.82); box-shadow: 0 0 18px rgba(245,158,11,0.85);
+    }
+    #airCursor.rotating {
+      border-color: var(--purple); background: rgba(192,132,252,0.2);
+      transform: scale(1.28); box-shadow: 0 0 18px rgba(192,132,252,0.85);
+    }
+
+    #camBox {
+      position: fixed; right: 12px; bottom: 42px; width: 188px;
+      border: 1px solid var(--cyan); background: rgba(2,12,24,0.92);
+      border-radius: 4px; overflow: hidden; display: none; z-index: 26;
+    }
+    #camBox.show { display: block; }
+    #camBox canvas { width: 188px; height: 141px; display: block; }
+    #camStatus {
+      padding: 4px 6px; font-size: 10px; color: var(--green);
+      border-top: 1px solid var(--cyan-dim); text-align: center; letter-spacing: 0.08em;
+    }
+
+    .hint {
+      position: fixed; bottom: 8px; left: 50%; transform: translateX(-50%);
+      background: var(--panel); border: 1px solid var(--cyan-dim);
+      padding: 6px 14px; font-size: 10px; letter-spacing: 0.08em;
+      color: #a7e8f5; border-radius: 3px; z-index: 20; white-space: nowrap;
+      max-width: 96vw; overflow: hidden; text-overflow: ellipsis;
+    }
+
+    #toast {
+      position: fixed; bottom: 42px; left: 50%; transform: translateX(-50%);
+      background: rgba(4, 22, 36, 0.96); border: 1px solid var(--cyan);
+      color: var(--cyan); padding: 6px 14px; border-radius: 4px;
+      font-size: 11px; z-index: 50; display: none; pointer-events: none;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <div id="airCursor"></div>
+  <div id="voicePill">VOICE: LISTENING...</div>
+  <div id="zoneBanner"></div>
+  <div id="toast"></div>
+
+  <div class="topbar">
+    <div class="top-group">
+      <div class="badge" id="modelBadge">JARVIS // 3D CO-PILOT - ROBOARM</div>
+      <div class="mode-switch" title="UNIFIED = Zoom + Orbit + Voice Spawn + Pinch Move + 2-Finger Rotate ALL AT ONCE!">
+        <button id="btnModeUnified" class="unified active">CO-PILOT (U)</button>
+        <button id="btnModeView">VIEW (V)</button>
+        <button id="btnModeBuild" class="build">BUILD (B)</button>
+      </div>
+    </div>
+    <div class="top-group">
+      <button id="btnCoPilot" class="copilot-btn" title="Start BOTH Voice Commands + Hand Gestures together (key C)">VOICE + HANDS (C)</button>
+      <button id="btnVoice" class="green" title="Toggle Voice Commands only (key M)">VOICE: OFF</button>
+      <button id="btnUndo" class="amber" title="Undo delete (Ctrl+Z)">UNDO</button>
+      <div class="badge" id="gestureBadge">HANDS: OFF</div>
+      <div class="badge" id="wsBadge">WS: CONNECTING</div>
+    </div>
+  </div>
+
+  <!-- LEFT PANEL -->
+  <div class="panel" id="leftPanel">
+    <h3>ASSEMBLIES</h3>
+    <div class="btn-row">
+      <button data-model="roboarm" class="active">ROBOARM</button>
+      <button data-model="drone">DRONE</button>
+      <button data-model="reactor">REACTOR</button>
+      <button data-model="sandbox" class="green">SANDBOX</button>
+    </div>
+    <div class="btn-row">
+      <button id="btnReset">RESET</button>
+      <button id="btnLoadGlb">LOAD .GLB</button>
+      <button id="btnExportGlb" class="green">EXPORT .GLB</button>
+      <input id="glbInput" type="file" accept=".glb,.gltf" style="display:none;" />
+    </div>
+    <div class="btn-row">
+      <button id="btnSaveJson">SAVE .JSON</button>
+      <button id="btnLoadJson">LOAD .JSON</button>
+      <input id="jsonInput" type="file" accept=".json" style="display:none;" />
+    </div>
+
+    <h3>STRUCTURE</h3>
+    <div class="row">
+      <label><span>EXPLODE / ASSEMBLE</span><span id="lblExplode">0%</span></label>
+      <input id="slExplode" type="range" min="0" max="100" value="0" />
+    </div>
+
+    <h3>ROBOARM JOINTS</h3>
+    <div class="row">
+      <label><span>BASE YAW (J1)</span><span id="lblJ1">0°</span></label>
+      <input id="slJ1" type="range" min="-180" max="180" value="0" />
+    </div>
+    <div class="row">
+      <label><span>SHOULDER (J2)</span><span id="lblJ2">20°</span></label>
+      <input id="slJ2" type="range" min="-70" max="75" value="20" />
+    </div>
+    <div class="row">
+      <label><span>ELBOW (J3)</span><span id="lblJ3">-36°</span></label>
+      <input id="slJ3" type="range" min="-110" max="110" value="-36" />
+    </div>
+    <div class="row">
+      <label><span>GRIPPER JAWS</span><span id="lblGrip">35%</span></label>
+      <input id="slGrip" type="range" min="0" max="100" value="35" />
+    </div>
+
+    <h3>CONTROLS</h3>
+    <div class="btn-row">
+      <button id="btnHands" class="green">HANDS: OFF</button>
+      <button id="btnSnap" class="active" title="Toggle magnetic snap to green sockets (or say 'Snap Off' for free placement)">SNAP: ON</button>
+      <button id="btnSpin">AUTO-SPIN</button>
+      <button id="btnWire" class="active">WIREFRAME</button>
+      <button id="btnShowSockets" class="active">SOCKETS</button>
+    </div>
+  </div>
+
+  <!-- RIGHT PANEL -->
+  <div class="panel" id="rightPanel">
+    <h3>SELECTED PART</h3>
+    <div id="partInspector" class="empty">
+      <div class="sel-title" id="selTitle">NONE SELECTED</div>
+      <div class="sel-meta" id="selMeta">Say "Add a servo motor" or click/pinch any part. Pinch = Move · 2-Fingers (Peace) = Rotate!</div>
+      <div class="btn-row">
+        <button id="actRotY">ROT Y 45°</button>
+        <button id="actRotX">ROT X 45°</button>
+        <button id="actRotZ">ROT Z 45°</button>
+        <button id="actScaleUp">SCALE +</button>
+        <button id="actScaleDn">SCALE -</button>
+        <button id="actShelf" class="amber">SHELF</button>
+        <button id="actDup" class="green">CLONE</button>
+        <button id="actDel" class="red">DELETE</button>
+      </div>
+      <div class="color-dots" title="Recolor selected part">
+        <div class="cdot" data-col="0x38f3ff" style="background:#38f3ff;"></div>
+        <div class="cdot" data-col="0x6ee7b7" style="background:#6ee7b7;"></div>
+        <div class="cdot" data-col="0xf59e0b" style="background:#f59e0b;"></div>
+        <div class="cdot" data-col="0xff5b6e" style="background:#ff5b6e;"></div>
+        <div class="cdot" data-col="0xc084fc" style="background:#c084fc;"></div>
+        <div class="cdot" data-col="0xe2f8ff" style="background:#e2f8ff;"></div>
+      </div>
+    </div>
+
+    <h3>ROBOTICS ADD-ONS (OR SAY "ADD A ...")</h3>
+    <div class="palette-grid">
+      <button class="add-part-btn green" data-spawn="servo_motor">+ SERVO MOTOR</button>
+      <button class="add-part-btn green" data-spawn="arm_link">+ ARM LINK</button>
+      <button class="add-part-btn green" data-spawn="claw_gripper">+ CLAW GRIPPER</button>
+      <button class="add-part-btn amber" data-spawn="laser_welder">+ LASER WELDER</button>
+      <button class="add-part-btn" data-spawn="sensor_pod">+ SENSOR POD</button>
+      <button class="add-part-btn" data-spawn="thruster">+ THRUSTER</button>
+    </div>
+
+    <h3>CUSTOM SHAPES</h3>
+    <div class="palette-grid">
+      <button class="add-part-btn" data-spawn="prim_box">+ BOX BLOCK</button>
+      <button class="add-part-btn" data-spawn="prim_cyl">+ CYLINDER</button>
+      <button class="add-part-btn" data-spawn="prim_sphere">+ SPHERE</button>
+      <button class="add-part-btn" data-spawn="prim_cone">+ NOSE CONE</button>
+      <button class="add-part-btn" data-spawn="prim_ring">+ HOLO RING</button>
+      <button class="add-part-btn" data-spawn="prim_plate">+ CHASSIS PLATE</button>
+    </div>
+
+    <h3>PARTS SHELF (<span id="shelfCount">0</span>)</h3>
+    <div id="shelfList" style="font-size:10px; color:#a7e8f5; line-height:1.5;">
+      Drag right onto the green shelf to put a part away.
+    </div>
+  </div>
+
+  <div id="camBox">
+    <video id="camVid" autoplay playsinline muted style="display:none;"></video>
+    <canvas id="camCvs" width="320" height="240"></canvas>
+    <div id="camStatus">SHOW HAND</div>
+  </div>
+
+  <div class="hint" id="hintBar">
+    CO-PILOT: 2 Hands = Zoom | Open Palm = Orbit | Pinch Part = Grab &amp; Move | 2 Fingers (Peace) = Rotate Part | Say "Add a servo motor"!
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+
+    const params = new URLSearchParams(window.location.search);
+    const canvas = document.getElementById('scene');
+
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 120);
+    camera.position.set(0.4, 4.0, 8.0);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.minDistance = 2.0;
+    controls.maxDistance = 18.0;
+    controls.target.set(0, 1.65, 0);
+
+    scene.add(new THREE.AmbientLight(0x88eeff, 0.65));
+    const keyLight = new THREE.DirectionalLight(0x38f3ff, 2.0);
+    keyLight.position.set(5, 9, 6);
+    scene.add(keyLight);
+    const rimLight = new THREE.DirectionalLight(0x6ee7b7, 1.25);
+    rimLight.position.set(-6, 4, -5);
+    scene.add(rimLight);
+
+    const grid = new THREE.GridHelper(16, 32, 0x38f3ff, 0x0b3a4f);
+    scene.add(grid);
+
+    const root = new THREE.Group();
+    scene.add(root);
+    const freeGroup = new THREE.Group();
+    scene.add(freeGroup);
+
+    // Visual zones: Right Parts Shelf + Left Discard Ring
+    const zonesGroup = new THREE.Group();
+    scene.add(zonesGroup);
+
+    const SHELF_CENTER = new THREE.Vector3(3.65, 0.06, 0.0);
+    const shelfPad = new THREE.Mesh(
+      new THREE.BoxGeometry(2.2, 0.08, 2.7),
+      new THREE.MeshBasicMaterial({ color: 0x6ee7b7, transparent: true, opacity: 0.12 })
+    );
+    shelfPad.position.copy(SHELF_CENTER);
+    const shelfBorder = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(2.2, 0.08, 2.7)),
+      new THREE.LineBasicMaterial({ color: 0x6ee7b7, transparent: true, opacity: 0.8 })
+    );
+    shelfBorder.position.copy(SHELF_CENTER);
+    zonesGroup.add(shelfPad, shelfBorder);
+
+    const SHELF_SLOTS = [];
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 2; c++) {
+        SHELF_SLOTS.push(new THREE.Vector3(SHELF_CENTER.x - 0.52 + c * 1.04, 0.14, -0.85 + r * 0.85));
+      }
+    }
+
+    const TRASH_CENTER = new THREE.Vector3(-3.65, 0.06, 0.2);
+    const trashDisc = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.92, 0.92, 0.05, 32),
+      new THREE.MeshBasicMaterial({ color: 0xff5b6e, transparent: true, opacity: 0.12 })
+    );
+    trashDisc.position.copy(TRASH_CENTER);
+    const trashRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.92, 0.032, 10, 36),
+      new THREE.MeshBasicMaterial({ color: 0xff5b6e, transparent: true, opacity: 0.8 })
+    );
+    trashRing.rotation.x = Math.PI / 2;
+    trashRing.position.set(TRASH_CENTER.x, 0.1, TRASH_CENTER.z);
+    zonesGroup.add(trashDisc, trashRing);
+    zonesGroup.visible = true;
+
+    // Magnetic snap tether line
+    const snapLineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+    const snapLine = new THREE.Line(
+      snapLineGeo,
+      new THREE.LineBasicMaterial({ color: 0x6ee7b7, transparent: true, opacity: 0.95 })
+    );
+    snapLine.visible = false;
+    scene.add(snapLine);
+
+    // Holographic summon pulse ring (flashes where a voice-added part spawns!)
+    const summonRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.55, 0.03, 10, 36),
+      new THREE.MeshBasicMaterial({ color: 0x6ee7b7, transparent: true, opacity: 0.0 })
+    );
+    summonRing.visible = false;
+    scene.add(summonRing);
+    let summonPulseT = 0;
+
+    const state = {
+      model: params.get('model') || 'roboarm',
+      mode: 'unified', // 'unified' | 'view' | 'build'
+      explode: 0,
+      wireframe: true,
+      showSockets: true,
+      snapEnabled: true,
+      autoSpin: false,
+      locked: false,
+      joints: { j1: 0, j2: 20, j3: -36, grip: 0.35 },
+    };
+
+    let partSeq = 1;
+    let allParts = [];
+    let selectedPart = null;
+    let hoveredPart = null;
+    let draggedPart = null;
+    let snapCandidate = null;
+    let undoStack = [];
+    let armJoints = { turret: null, shoulder: null, elbow: null };
+    let animRefs = { rotors: [], rings: [], horns: [] };
+
+    const raycaster = new THREE.Raycaster();
+    const dragPlane = new THREE.Plane();
+    const dragOffset = new THREE.Vector3();
+    const tmpVec = new THREE.Vector3();
+
+    function toast(msg, ms = 2600) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => { el.style.display = 'none'; }, ms);
+    }
+
+    function setZoneBanner(text, cls = '') {
+      const el = document.getElementById('zoneBanner');
+      if (!text) { el.className = ''; el.textContent = ''; return; }
+      el.textContent = text;
+      el.className = 'show ' + cls;
+    }
+
+    function makeHoloMat(colorHex, opacity = 0.28) {
+      return new THREE.MeshPhysicalMaterial({
+        color: colorHex, emissive: colorHex, emissiveIntensity: 0.36,
+        transparent: true, opacity, roughness: 0.24, metalness: 0.32,
+        side: THREE.DoubleSide,
+      });
+    }
+
+    function addHoloGeo(parentPart, geom, colorHex, opacity = 0.28, pos = null, rot = null) {
+      const mesh = new THREE.Mesh(geom, makeHoloMat(colorHex, opacity));
+      if (pos) mesh.position.set(pos[0], pos[1], pos[2]);
+      if (rot) mesh.rotation.set(rot[0], rot[1], rot[2]);
+      mesh.userData.partRoot = parentPart;
+      mesh.userData.isBodyMesh = true;
+      mesh.userData.baseColor = colorHex;
+      parentPart.add(mesh);
+
+      const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(geom),
+        new THREE.LineBasicMaterial({ color: colorHex, transparent: true, opacity: 0.85 })
+      );
+      if (pos) edges.position.set(pos[0], pos[1], pos[2]);
+      if (rot) edges.rotation.set(rot[0], rot[1], rot[2]);
+      edges.userData.isWire = true;
+      edges.visible = state.wireframe;
+      parentPart.add(edges);
+      return mesh;
+    }
+
+    function addSocket(part, name, label, posArr, rotArr = [0, 0, 0]) {
+      const marker = new THREE.Mesh(
+        new THREE.TorusGeometry(0.18, 0.032, 8, 22),
+        new THREE.MeshBasicMaterial({ color: 0x6ee7b7, transparent: true, opacity: 0.85 })
+      );
+      marker.position.set(posArr[0], posArr[1], posArr[2]);
+      marker.rotation.set(rotArr[0] + Math.PI / 2, rotArr[1], rotArr[2]);
+      marker.visible = false;
+      marker.userData.isSocketMarker = true;
+      part.add(marker);
+
+      const sock = {
+        name, label,
+        localPos: new THREE.Vector3(posArr[0], posArr[1], posArr[2]),
+        localRot: new THREE.Euler(rotArr[0], rotArr[1], rotArr[2]),
+        occupiedBy: null,
+        marker,
+      };
+      part.userData.sockets.push(sock);
+      return sock;
+    }
+
+    const PART_LABELS = {
+      base_pedestal: 'BASE PEDESTAL',
+      turret_hub: 'TURRET HUB',
+      arm_link: 'ARM LINK',
+      servo_motor: 'SERVO MOTOR',
+      servo_joint: 'SERVO MOTOR',
+      claw_gripper: 'CLAW GRIPPER',
+      laser_welder: 'LASER WELDER',
+      sensor_pod: 'SENSOR POD',
+      thruster: 'THRUSTER',
+      drone_body: 'DRONE CORE',
+      drone_rotor: 'ROTOR ARM',
+      reactor_core: 'ARC CORE',
+      reactor_ring: 'CONTAINMENT RING',
+      prim_box: 'BOX BLOCK',
+      prim_cyl: 'CYLINDER',
+      prim_sphere: 'SPHERE',
+      prim_cone: 'NOSE CONE',
+      prim_ring: 'HOLO RING',
+      prim_plate: 'CHASSIS PLATE',
+    };
+
+    function createPart(kind, opts = {}) {
+      const normKind = kind === 'servo_joint' ? 'servo_motor' : kind;
+      const part = new THREE.Group();
+      const id = opts.id || `part_${partSeq++}`;
+      const col = opts.colorHex ?? 0x38f3ff;
+      part.userData = {
+        isPart: true,
+        id,
+        kind: normKind,
+        label: opts.label || PART_LABELS[normKind] || normKind.toUpperCase(),
+        colorHex: col,
+        lockedBase: Boolean(opts.lockedBase),
+        sockets: [],
+        attachedTo: null,
+        zone: opts.zone || 'assembly',
+        explodeDir: new THREE.Vector3(...(opts.explodeDir || [0, 0.5, 0])),
+        baseLocalPos: new THREE.Vector3(),
+      };
+
+      if (normKind === 'base_pedestal') {
+        addHoloGeo(part, new THREE.CylinderGeometry(1.15, 1.38, 0.36, 28), col, 0.3, [0, 0.18, 0]);
+        addSocket(part, 'top', 'BASE TOP', [0, 0.36, 0]);
+      } else if (normKind === 'turret_hub') {
+        addHoloGeo(part, new THREE.CylinderGeometry(0.6, 0.72, 0.56, 20), opts.colorHex ?? 0x6ee7b7, 0.28, [0, 0.28, 0]);
+        addSocket(part, 'top', 'SHOULDER MOUNT', [0, 0.56, 0]);
+        addSocket(part, 'side_l', 'HUB LEFT', [-0.66, 0.28, 0], [0, 0, Math.PI / 2]);
+        addSocket(part, 'side_r', 'HUB RIGHT', [0.66, 0.28, 0], [0, 0, -Math.PI / 2]);
+      } else if (normKind === 'arm_link') {
+        const len = opts.length || 1.55;
+        addHoloGeo(part, new THREE.TorusGeometry(0.26, 0.045, 10, 22), 0xf59e0b, 0.55, [0, 0.04, 0]);
+        addHoloGeo(part, new THREE.BoxGeometry(0.3, len, 0.36), col, 0.28, [0, len / 2, 0]);
+        addSocket(part, 'top', 'LINK END', [0, len, 0]);
+        addSocket(part, 'rail_l', 'LEFT RAIL', [-0.2, len * 0.52, 0], [0, 0, Math.PI / 2]);
+        addSocket(part, 'rail_r', 'RIGHT RAIL', [0.2, len * 0.52, 0], [0, 0, -Math.PI / 2]);
+      } else if (normKind === 'servo_motor') {
+        // Detailed holographic Servo Motor: rectangular housing, mounting flanges, gear cap, shaft & horn!
+        addHoloGeo(part, new THREE.BoxGeometry(0.54, 0.44, 0.36), opts.colorHex ?? 0x38f3ff, 0.34, [0, 0.22, 0]);
+        addHoloGeo(part, new THREE.BoxGeometry(0.76, 0.07, 0.34), 0x6ee7b7, 0.42, [0, 0.34, 0]);
+        addHoloGeo(part, new THREE.CylinderGeometry(0.14, 0.16, 0.14, 18), 0xf59e0b, 0.5, [0.1, 0.5, 0]);
+        addHoloGeo(part, new THREE.CylinderGeometry(0.06, 0.06, 0.12, 14), 0xe2f8ff, 0.65, [0.1, 0.6, 0]);
+        const horn = new THREE.Group();
+        horn.position.set(0.1, 0.65, 0);
+        addHoloGeo(horn, new THREE.BoxGeometry(0.46, 0.05, 0.09), 0xf59e0b, 0.58);
+        addHoloGeo(horn, new THREE.BoxGeometry(0.09, 0.05, 0.46), 0xf59e0b, 0.58);
+        // Make sure child meshes point back to part root
+        horn.traverse((o) => { if (o.userData?.isBodyMesh) o.userData.partRoot = part; });
+        part.add(horn);
+        animRefs.horns.push(horn);
+        addSocket(part, 'top', 'SERVO SHAFT', [0.1, 0.68, 0]);
+        addSocket(part, 'side', 'SERVO SIDE', [-0.29, 0.22, 0], [0, 0, Math.PI / 2]);
+      } else if (normKind === 'claw_gripper') {
+        addHoloGeo(part, new THREE.CylinderGeometry(0.24, 0.28, 0.24, 16), 0xf59e0b, 0.44, [0, 0.12, 0]);
+        const jawL = addHoloGeo(part, new THREE.BoxGeometry(0.1, 0.62, 0.2), col, 0.45, [-0.22, 0.52, 0]);
+        const jawR = addHoloGeo(part, new THREE.BoxGeometry(0.1, 0.62, 0.2), col, 0.45, [0.22, 0.52, 0]);
+        part.userData.jawL = jawL;
+        part.userData.jawR = jawR;
+      } else if (normKind === 'laser_welder') {
+        addHoloGeo(part, new THREE.CylinderGeometry(0.22, 0.28, 0.36, 16), 0xf59e0b, 0.42, [0, 0.18, 0]);
+        addHoloGeo(part, new THREE.CylinderGeometry(0.09, 0.16, 0.48, 14), 0xff5b6e, 0.48, [0, 0.56, 0]);
+        addHoloGeo(part, new THREE.ConeGeometry(0.05, 0.55, 12), 0xff5b6e, 0.35, [0, 1.05, 0]);
+      } else if (normKind === 'sensor_pod') {
+        addHoloGeo(part, new THREE.BoxGeometry(0.68, 0.32, 0.38), opts.colorHex ?? 0x6ee7b7, 0.34, [0, 0.18, 0]);
+        addHoloGeo(part, new THREE.CylinderGeometry(0.1, 0.1, 0.14, 16), 0x38f3ff, 0.55, [-0.18, 0.18, 0.2], [Math.PI / 2, 0, 0]);
+        addHoloGeo(part, new THREE.CylinderGeometry(0.1, 0.1, 0.14, 16), 0x38f3ff, 0.55, [0.18, 0.18, 0.2], [Math.PI / 2, 0, 0]);
+        addSocket(part, 'top', 'SENSOR TOP', [0, 0.36, 0]);
+      } else if (normKind === 'thruster') {
+        addHoloGeo(part, new THREE.CylinderGeometry(0.18, 0.34, 0.62, 18), col, 0.38, [0, 0.31, 0]);
+        addHoloGeo(part, new THREE.TorusGeometry(0.32, 0.04, 10, 24), 0xf59e0b, 0.6, [0, 0.06, 0], [Math.PI / 2, 0, 0]);
+        addSocket(part, 'top', 'THRUSTER MOUNT', [0, 0.62, 0]);
+      } else if (normKind === 'drone_body') {
+        const body = addHoloGeo(part, new THREE.OctahedronGeometry(0.85, 1), col, 0.3, [0, 0.45, 0]);
+        body.scale.set(1.2, 0.45, 0.9);
+        const angles = [Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4];
+        angles.forEach((a, idx) => {
+          addSocket(part, `arm_${idx}`, `ROTOR PORT ${idx + 1}`, [Math.cos(a) * 0.72, 0.45, Math.sin(a) * 0.72], [0, -a, 0]);
+        });
+        addSocket(part, 'top', 'TOP PAYLOAD', [0, 0.82, 0]);
+      } else if (normKind === 'drone_rotor') {
+        addHoloGeo(part, new THREE.BoxGeometry(1.15, 0.1, 0.14), opts.colorHex ?? 0x6ee7b7, 0.34, [0.55, 0, 0]);
+        const rMesh = addHoloGeo(part, new THREE.TorusGeometry(0.5, 0.035, 8, 24), col, 0.52, [1.1, 0.12, 0], [Math.PI / 2, 0, 0]);
+        animRefs.rotors.push(rMesh);
+      } else if (normKind === 'reactor_core') {
+        addHoloGeo(part, new THREE.IcosahedronGeometry(0.62, 1), opts.colorHex ?? 0x6ee7b7, 0.45, [0, 0.65, 0]);
+        addSocket(part, 'top', 'CORE MOUNT', [0, 1.28, 0]);
+        addSocket(part, 'ring1', 'RING PORT 1', [0, 0.65, 0]);
+        addSocket(part, 'ring2', 'RING PORT 2', [0, 0.65, 0], [Math.PI / 3, 0, 0]);
+      } else if (normKind === 'reactor_ring') {
+        const r = opts.radius || 1.35;
+        const ring = addHoloGeo(part, new THREE.TorusGeometry(r, 0.1, 14, 44), col, 0.35, [0, 0, 0]);
+        animRefs.rings.push(ring);
+      } else if (normKind === 'prim_box') {
+        addHoloGeo(part, new THREE.BoxGeometry(0.7, 0.7, 0.7), col, 0.3, [0, 0.35, 0]);
+        addSocket(part, 'top', 'TOP', [0, 0.7, 0]);
+        addSocket(part, 'left', 'LEFT', [-0.36, 0.35, 0], [0, 0, Math.PI / 2]);
+        addSocket(part, 'right', 'RIGHT', [0.36, 0.35, 0], [0, 0, -Math.PI / 2]);
+      } else if (normKind === 'prim_cyl') {
+        addHoloGeo(part, new THREE.CylinderGeometry(0.34, 0.34, 0.9, 20), col, 0.3, [0, 0.45, 0]);
+        addSocket(part, 'top', 'TOP', [0, 0.9, 0]);
+      } else if (normKind === 'prim_sphere') {
+        addHoloGeo(part, new THREE.SphereGeometry(0.42, 20, 16), col, 0.3, [0, 0.42, 0]);
+        addSocket(part, 'top', 'TOP', [0, 0.84, 0]);
+      } else if (normKind === 'prim_cone') {
+        addHoloGeo(part, new THREE.ConeGeometry(0.4, 0.88, 20), col, 0.34, [0, 0.44, 0]);
+      } else if (normKind === 'prim_ring') {
+        addHoloGeo(part, new THREE.TorusGeometry(0.52, 0.08, 12, 28), col, 0.38, [0, 0.52, 0]);
+        addSocket(part, 'top', 'RING TOP', [0, 1.04, 0]);
+      } else if (normKind === 'prim_plate') {
+        addHoloGeo(part, new THREE.BoxGeometry(1.5, 0.14, 1.0), col, 0.3, [0, 0.07, 0]);
+        addSocket(part, 'center', 'CENTER', [0, 0.14, 0]);
+        addSocket(part, 'fl', 'FRONT-L', [-0.55, 0.14, 0.32]);
+        addSocket(part, 'fr', 'FRONT-R', [0.55, 0.14, 0.32]);
+        addSocket(part, 'bl', 'BACK-L', [-0.55, 0.14, -0.32]);
+        addSocket(part, 'br', 'BACK-R', [0.55, 0.14, -0.32]);
+      }
+
+      allParts.push(part);
+      return part;
+    }
+
+    function isDescendantOf(node, ancestor) {
+      let cur = node;
+      while (cur) {
+        if (cur === ancestor) return true;
+        cur = cur.parent;
+      }
+      return false;
+    }
+
+    function detachPart(part) {
+      if (!part || part.userData.lockedBase) return;
+      if (part.userData.attachedTo) {
+        const { socket } = part.userData.attachedTo;
+        if (socket && socket.occupiedBy === part) socket.occupiedBy = null;
+        part.userData.attachedTo = null;
+      }
+      freeGroup.attach(part);
+      part.userData.zone = 'free';
+      updateShelfUI();
+    }
+
+    function attachPartToSocket(part, targetPart, socket) {
+      if (!part || !targetPart || !socket) return false;
+      if (part === targetPart || isDescendantOf(targetPart, part)) return false;
+      if (part.userData.attachedTo) {
+        const prev = part.userData.attachedTo.socket;
+        if (prev && prev.occupiedBy === part) prev.occupiedBy = null;
+      }
+      targetPart.add(part);
+      part.position.copy(socket.localPos);
+      part.rotation.copy(socket.localRot);
+      part.userData.baseLocalPos.copy(socket.localPos);
+      socket.occupiedBy = part;
+      part.userData.attachedTo = { parentPart: targetPart, socket };
+      part.userData.zone = 'assembly';
+      updateShelfUI();
+      applyJoints();
+      return true;
+    }
+
+    function placeOnShelf(part, silent = false) {
+      if (!part || part.userData.lockedBase) return;
+      detachPart(part);
+      const shelfParts = allParts.filter((p) => p !== part && p.userData.zone === 'shelf');
+      let slot = SHELF_SLOTS[shelfParts.length % SHELF_SLOTS.length];
+      for (const s of SHELF_SLOTS) {
+        if (!shelfParts.some((p) => p.position.distanceTo(s) < 0.45)) { slot = s; break; }
+      }
+      part.position.copy(slot);
+      part.rotation.set(0, 0, 0);
+      part.userData.zone = 'shelf';
+      updateShelfUI();
+      if (!silent) toast(`Put "${part.userData.label}" on Parts Shelf`);
+    }
+
+    function deletePart(part, saveUndo = true) {
+      if (!part || part.userData.lockedBase) {
+        toast('Base anchor cannot be deleted (use SANDBOX for blank build)');
+        return;
+      }
+      if (saveUndo) {
+        const wp = new THREE.Vector3();
+        part.getWorldPosition(wp);
+        undoStack.push({
+          type: 'delete',
+          kind: part.userData.kind,
+          label: part.userData.label,
+          colorHex: part.userData.colorHex,
+          scale: part.scale.x,
+          worldPos: wp.clone(),
+          rot: [part.rotation.x, part.rotation.y, part.rotation.z],
+          zone: part.userData.zone,
+        });
+        if (undoStack.length > 25) undoStack.shift();
+      }
+      for (const s of part.userData.sockets) {
+        if (s.occupiedBy) placeOnShelf(s.occupiedBy, true);
+      }
+      if (part.userData.attachedTo) {
+        const { socket } = part.userData.attachedTo;
+        if (socket && socket.occupiedBy === part) socket.occupiedBy = null;
+      }
+      if (part.parent) part.parent.remove(part);
+      allParts = allParts.filter((p) => p !== part);
+      if (selectedPart === part) selectPart(null);
+      if (hoveredPart === part) hoveredPart = null;
+      updateShelfUI();
+      toast(`Deleted "${part.userData.label}" (UNDO to restore)`);
+    }
+
+    function undoLast() {
+      const act = undoStack.pop();
+      if (!act) { toast('Nothing to undo'); return; }
+      if (act.type === 'delete') {
+        const p = createPart(act.kind, { label: act.label, colorHex: act.colorHex });
+        p.scale.setScalar(act.scale || 1);
+        freeGroup.add(p);
+        p.position.copy(act.worldPos);
+        if (act.rot) p.rotation.set(...act.rot);
+        if (act.zone === 'shelf') placeOnShelf(p, true);
+        selectPart(p);
+        toast(`Restored "${p.userData.label}"`);
+      }
+    }
+
+    function updateShelfUI() {
+      const shelfParts = allParts.filter((p) => p.userData.zone === 'shelf');
+      document.getElementById('shelfCount').textContent = shelfParts.length;
+      const box = document.getElementById('shelfList');
+      if (!shelfParts.length) {
+        box.textContent = 'Drag right onto the green shelf to put a part away.';
+        return;
+      }
+      box.innerHTML = shelfParts.map((p) =>
+        `<div style="display:flex;justify-content:space-between;align-items:center;margin:3px 0;padding:3px 5px;border:1px solid rgba(110,231,183,0.25);border-radius:3px;">
+          <span>${p.userData.label}</span>
+          <button data-pick="${p.userData.id}" style="padding:2px 6px;">SELECT</button>
+        </div>`
+      ).join('');
+      box.querySelectorAll('[data-pick]').forEach((b) => {
+        b.onclick = () => {
+          const target = allParts.find((p) => p.userData.id === b.dataset.pick);
+          if (target) selectPart(target);
+        };
+      });
+    }
+
+    function setPartHighlight(part, mode) {
+      if (!part) return;
+      part.traverse((obj) => {
+        if (obj.userData?.isBodyMesh && obj.material) {
+          if (mode === 'grab') {
+            obj.material.emissive.setHex(0xf59e0b);
+            obj.material.emissiveIntensity = 0.78;
+          } else if (mode === 'rotate') {
+            obj.material.emissive.setHex(0xc084fc);
+            obj.material.emissiveIntensity = 0.78;
+          } else if (mode === 'select') {
+            obj.material.emissive.setHex(0x6ee7b7);
+            obj.material.emissiveIntensity = 0.65;
+          } else if (mode === 'hover') {
+            obj.material.emissive.setHex(0xffffff);
+            obj.material.emissiveIntensity = 0.55;
+          } else {
+            obj.material.emissive.setHex(obj.userData.baseColor ?? part.userData.colorHex);
+            obj.material.emissiveIntensity = 0.36;
+          }
+        }
+      });
+    }
+
+    let handRotatingPart = false;
+
+    function refreshHighlights() {
+      for (const p of allParts) {
+        if (p === draggedPart) setPartHighlight(p, 'grab');
+        else if (handRotatingPart && p === selectedPart) setPartHighlight(p, 'rotate');
+        else if (p === hoveredPart) setPartHighlight(p, 'hover');
+        else if (p === selectedPart) setPartHighlight(p, 'select');
+        else setPartHighlight(p, 'none');
+      }
+    }
+
+    function selectPart(part) {
+      selectedPart = part;
+      const box = document.getElementById('partInspector');
+      const title = document.getElementById('selTitle');
+      const meta = document.getElementById('selMeta');
+      if (!part) {
+        box.classList.add('empty');
+        title.textContent = 'NONE SELECTED';
+        meta.textContent = 'Say "Add a servo motor" or click/pinch any part. Pinch = Move · 2-Fingers (Peace) = Rotate!';
+      } else {
+        box.classList.remove('empty');
+        title.textContent = part.userData.label;
+        const where = part.userData.attachedTo
+          ? `SNAPPED TO: ${part.userData.attachedTo.parentPart.userData.label}`
+          : (part.userData.zone === 'shelf' ? 'ON PARTS SHELF' : 'MOUNTED / FREE');
+        meta.textContent = `${where} · Scale ${part.scale.x.toFixed(2)}x · Pinch=Move · 2-Finger=Rotate`;
+      }
+      refreshHighlights();
+    }
+
+    function canManipulateParts() {
+      return state.mode === 'unified' || state.mode === 'build';
+    }
+
+    function updateSocketVisibility() {
+      const showAll = canManipulateParts() && state.snapEnabled && (Boolean(draggedPart) || state.showSockets);
+      for (const p of allParts) {
+        for (const s of p.userData.sockets) {
+          const isOpen = !s.occupiedBy;
+          const valid = showAll && isOpen && (!draggedPart || (p !== draggedPart && !isDescendantOf(p, draggedPart)));
+          s.marker.visible = valid;
+          if (valid) {
+            const isSnap = snapCandidate && snapCandidate.socket === s;
+            s.marker.material.color.setHex(isSnap ? 0xffffff : 0x6ee7b7);
+            s.marker.scale.setScalar(isSnap ? 1.55 : 1.0);
+          }
+        }
+      }
+    }
+
+    function findNearestSocket(part) {
+      if (!state.snapEnabled) return null;
+      const partPos = new THREE.Vector3();
+      part.getWorldPosition(partPos);
+      let best = null;
+      let bestDist = 1.05;
+      for (const candidate of allParts) {
+        if (candidate === part || isDescendantOf(candidate, part)) continue;
+        if (candidate.userData.zone === 'shelf') continue;
+        for (const s of candidate.userData.sockets) {
+          if (s.occupiedBy) continue;
+          s.marker.getWorldPosition(tmpVec);
+          const d = partPos.distanceTo(tmpVec);
+          if (d < bestDist) {
+            bestDist = d;
+            best = { targetPart: candidate, socket: s, worldPos: tmpVec.clone(), dist: d };
+          }
+        }
+      }
+      return best;
+    }
+
+    function clearScene() {
+      while (root.children.length) root.remove(root.children[0]);
+      while (freeGroup.children.length) freeGroup.remove(freeGroup.children[0]);
+      allParts = [];
+      selectedPart = null;
+      hoveredPart = null;
+      draggedPart = null;
+      snapCandidate = null;
+      armJoints = { turret: null, shoulder: null, elbow: null };
+      animRefs = { rotors: [], rings: [], horns: [] };
+      selectPart(null);
+      updateShelfUI();
+    }
+
+    function buildRoboArm() {
+      clearScene();
+      const base = createPart('base_pedestal', { lockedBase: true, explodeDir: [0, -0.35, 0] });
+      root.add(base);
+
+      const turret = createPart('turret_hub', { colorHex: 0x6ee7b7, explodeDir: [0, 0.35, 0] });
+      attachPartToSocket(turret, base, base.userData.sockets[0]);
+      armJoints.turret = turret;
+
+      const lower = createPart('arm_link', { label: 'LOWER ARM', length: 1.75, colorHex: 0x38f3ff, explodeDir: [0, 0.55, 0.2] });
+      attachPartToSocket(lower, turret, turret.userData.sockets[0]);
+      armJoints.shoulder = lower;
+
+      const upper = createPart('arm_link', { label: 'FOREARM LINK', length: 1.4, colorHex: 0x6ee7b7, explodeDir: [0, 0.65, -0.2] });
+      attachPartToSocket(upper, lower, lower.userData.sockets[0]);
+      armJoints.elbow = upper;
+
+      const wrist = createPart('servo_motor', { label: 'WRIST SERVO', colorHex: 0xf59e0b, explodeDir: [0, 0.6, 0] });
+      attachPartToSocket(wrist, upper, upper.userData.sockets[0]);
+
+      const claw = createPart('claw_gripper', { label: 'CLAW GRIPPER', colorHex: 0x38f3ff, explodeDir: [0, 0.8, 0] });
+      attachPartToSocket(claw, wrist, wrist.userData.sockets[0]);
+
+      const laser = createPart('laser_welder', { label: 'LASER WELDER' });
+      freeGroup.add(laser);
+      placeOnShelf(laser, true);
+
+      const sensor = createPart('sensor_pod', { label: 'SENSOR POD' });
+      freeGroup.add(sensor);
+      placeOnShelf(sensor, true);
+
+      applyJoints();
+      applyExplode();
+      controls.target.set(0, 1.85, 0);
+    }
+
+    function buildDrone() {
+      clearScene();
+      const body = createPart('drone_body', { lockedBase: false, explodeDir: [0, 0.3, 0] });
+      body.position.set(0, 1.4, 0);
+      body.userData.baseLocalPos.copy(body.position);
+      root.add(body);
+      for (let i = 0; i < 4; i++) {
+        const rotor = createPart('drone_rotor', { label: `ROTOR ${i + 1}`, explodeDir: [Math.cos(i * Math.PI / 2), 0.25, Math.sin(i * Math.PI / 2)] });
+        attachPartToSocket(rotor, body, body.userData.sockets[i]);
+      }
+      const cam = createPart('sensor_pod', { label: 'OPTICAL CAM' });
+      attachPartToSocket(cam, body, body.userData.sockets[4]);
+      applyExplode();
+      controls.target.set(0, 1.7, 0);
+    }
+
+    function buildReactor() {
+      clearScene();
+      const core = createPart('reactor_core', { lockedBase: false, explodeDir: [0, 0.2, 0] });
+      core.position.set(0, 1.2, 0);
+      core.userData.baseLocalPos.copy(core.position);
+      root.add(core);
+      const r1 = createPart('reactor_ring', { label: 'INNER RING', radius: 1.25, colorHex: 0x38f3ff, explodeDir: [0, 0.7, 0] });
+      attachPartToSocket(r1, core, core.userData.sockets[1]);
+      const r2 = createPart('reactor_ring', { label: 'OUTER RING', radius: 1.75, colorHex: 0xf59e0b, explodeDir: [0.8, 0, 0] });
+      attachPartToSocket(r2, core, core.userData.sockets[2]);
+      applyExplode();
+      controls.target.set(0, 1.85, 0);
+    }
+
+    function buildSandbox() {
+      clearScene();
+      const plate = createPart('prim_plate', { label: 'BUILD PLATE', lockedBase: true, colorHex: 0x38f3ff });
+      root.add(plate);
+      controls.target.set(0, 1.2, 0);
+      toast('Blank Sandbox ready — say "Add a servo motor" or spawn any part!');
+    }
+
+    function applyJoints() {
+      const rad = (d) => (d * Math.PI) / 180;
+      if (armJoints.turret && armJoints.turret.userData.zone === 'assembly') armJoints.turret.rotation.y = rad(state.joints.j1);
+      if (armJoints.shoulder && armJoints.shoulder.userData.zone === 'assembly') armJoints.shoulder.rotation.z = rad(state.joints.j2);
+      if (armJoints.elbow && armJoints.elbow.userData.zone === 'assembly') armJoints.elbow.rotation.z = rad(state.joints.j3);
+      const gap = 0.1 + state.joints.grip * 0.34;
+      for (const p of allParts) {
+        if (p.userData.jawL && p.userData.jawR) {
+          p.userData.jawL.position.x = -gap;
+          p.userData.jawR.position.x = gap;
+        }
+      }
+    }
+
+    function applyExplode() {
+      const t = state.explode / 100;
+      for (const p of allParts) {
+        if (p.userData.zone !== 'assembly' || p === draggedPart) continue;
+        if (p.userData.attachedTo) {
+          p.position.copy(p.userData.attachedTo.socket.localPos).addScaledVector(p.userData.explodeDir, t);
+        } else {
+          p.position.copy(p.userData.baseLocalPos).addScaledVector(p.userData.explodeDir, t);
+        }
+      }
+    }
+
+    function setMode(mode) {
+      state.mode = mode;
+      document.getElementById('btnModeUnified').classList.toggle('active', mode === 'unified');
+      document.getElementById('btnModeView').classList.toggle('active', mode === 'view');
+      document.getElementById('btnModeBuild').classList.toggle('active', mode === 'build');
+      zonesGroup.visible = mode !== 'view';
+      if (mode === 'view') {
+        endDrag();
+        document.getElementById('hintBar').textContent =
+          'VIEW MODE: 2 Hands = Explode/Zoom | Open Palm = Orbit | Pinch = Gripper Jaws | Tight Fist = Lock';
+      } else if (mode === 'build') {
+        state.autoSpin = false; document.getElementById('btnSpin').classList.remove('active');
+        document.getElementById('hintBar').textContent =
+          'BUILD MODE: Pinch Part = Grab & Move | 2 Fingers (Peace) = Rotate Part | Drop Right = Shelf | Drop Left = Delete';
+      } else {
+        document.getElementById('hintBar').textContent =
+          'CO-PILOT: 2 Hands = Zoom | Open Palm = Orbit | Pinch Part = Grab & Move | 2 Fingers (Peace) = Rotate Part | Say "Add a servo motor"!';
+      }
+      updateSocketVisibility();
+      refreshHighlights();
+    }
+
+    function loadModel(name) {
+      state.model = name;
+      document.querySelectorAll('[data-model]').forEach((b) => b.classList.toggle('active', b.dataset.model === name));
+      document.getElementById('modelBadge').textContent = `JARVIS // 3D CO-PILOT - ${name.toUpperCase()}`;
+      state.explode = 0;
+      document.getElementById('slExplode').value = 0;
+      document.getElementById('lblExplode').textContent = '0%';
+      if (name === 'drone') buildDrone();
+      else if (name === 'reactor') buildReactor();
+      else if (name === 'sandbox') buildSandbox();
+      else buildRoboArm();
+      updateSocketVisibility();
+    }
+
+    function zoomCameraByFactor(factor) {
+      const offset = camera.position.clone().sub(controls.target);
+      const nextLen = THREE.MathUtils.clamp(offset.length() * factor, controls.minDistance, controls.maxDistance);
+      offset.setLength(nextLen);
+      camera.position.copy(controls.target).add(offset);
+    }
+
+    // Spawn new part RIGHT IN FRONT OF CURRENT VIEW (where you are zoomed in!)
+    function spawnPartInView(kind) {
+      if (state.mode === 'view') setMode('unified');
+      const p = createPart(kind);
+      freeGroup.add(p);
+
+      // Compute clean spawn point right in front of the camera's current focus target
+      const camDir = new THREE.Vector3();
+      camera.getWorldDirection(camDir);
+      const camRight = new THREE.Vector3().crossVectors(camDir, camera.up).normalize();
+      const distToTarget = camera.position.distanceTo(controls.target);
+      const forwardOffset = Math.min(1.6, Math.max(0.75, distToTarget * 0.28));
+
+      // Place cleanly in front & slightly right of center so it doesn't overlap the exact center of the arm
+      const spawnPos = controls.target.clone()
+        .addScaledVector(camDir, -forwardOffset)
+        .addScaledVector(camRight, 0.75);
+      spawnPos.y = Math.max(0.45, spawnPos.y);
+
+      p.position.copy(spawnPos);
+      p.userData.zone = 'free';
+      p.userData.baseLocalPos.copy(spawnPos);
+      selectPart(p);
+      updateSocketVisibility();
+
+      // Trigger visual summon ring pulse
+      summonRing.position.copy(spawnPos);
+      summonRing.lookAt(camera.position);
+      summonRing.visible = true;
+      summonPulseT = 1.0;
+
+      setZoneBanner(`${p.userData.label} READY — PINCH TO MOVE · 2 FINGERS (PEACE) TO ROTATE`);
+      clearTimeout(spawnPartInView._bt);
+      spawnPartInView._bt = setTimeout(() => { if (!draggedPart && !handRotatingPart) setZoneBanner(''); }, 4200);
+      toast(`Added ${p.userData.label} right in front of you! Pinch to position, 2-finger to rotate.`, 3600);
+      return p;
+    }
+
+    // Raycast helper
+    function pickPartAtNDC(ndcX, ndcY, ignorePart = null) {
+      raycaster.setFromCamera({ x: ndcX, y: ndcY }, camera);
+      const targets = [];
+      for (const p of allParts) {
+        if (p === ignorePart) continue;
+        p.traverse((o) => { if (o.userData?.isBodyMesh) targets.push(o); });
+      }
+      const hits = raycaster.intersectObjects(targets, false);
+      return hits.length ? hits[0].object.userData.partRoot : null;
+    }
+
+    let dragBasePalm = null;
+
+    function startDrag(part, ndcX, ndcY, palmSize = null) {
+      if (!part) return;
+      if (part.userData.lockedBase) {
+        selectPart(part);
+        toast('Base pedestal is anchored. Grab any upper part or switch to SANDBOX.');
+        return;
+      }
+      draggedPart = part;
+      dragBasePalm = palmSize;
+      selectPart(part);
+      if (part.userData.attachedTo) {
+        detachPart(part);
+        toast(`Detached "${part.userData.label}"`);
+      } else if (part.parent !== freeGroup) {
+        freeGroup.attach(part);
+      }
+
+      const worldPos = new THREE.Vector3();
+      part.getWorldPosition(worldPos);
+      const camDir = new THREE.Vector3();
+      camera.getWorldDirection(camDir);
+      dragPlane.setFromNormalAndCoplanarPoint(camDir.negate(), worldPos);
+
+      raycaster.setFromCamera({ x: ndcX, y: ndcY }, camera);
+      if (raycaster.ray.intersectPlane(dragPlane, tmpVec)) {
+        dragOffset.copy(worldPos).sub(tmpVec);
+      } else {
+        dragOffset.set(0, 0, 0);
+      }
+      controls.enabled = false;
+      canvas.classList.add('build-grab');
+      updateSocketVisibility();
+      refreshHighlights();
+    }
+
+    function moveDrag(ndcX, ndcY, palmSize = null) {
+      if (!draggedPart) return;
+      // Optional hand depth push/pull based on palm apparent size
+      if (palmSize && dragBasePalm) {
+        const dp = palmSize - dragBasePalm;
+        if (Math.abs(dp) > 0.008) {
+          const camDir = new THREE.Vector3();
+          camera.getWorldDirection(camDir);
+          dragPlane.constant -= dp * 4.5;
+          dragBasePalm = dragBasePalm * 0.85 + palmSize * 0.15;
+        }
+      }
+
+      raycaster.setFromCamera({ x: ndcX, y: ndcY }, camera);
+      if (!raycaster.ray.intersectPlane(dragPlane, tmpVec)) return;
+      tmpVec.add(dragOffset);
+      tmpVec.y = Math.max(0.08, tmpVec.y);
+      draggedPart.position.copy(tmpVec);
+
+      const nearTrash = Math.hypot(tmpVec.x - TRASH_CENTER.x, tmpVec.z - TRASH_CENTER.z) < 1.2 || tmpVec.x < -2.8;
+      const nearShelf = (Math.abs(tmpVec.x - SHELF_CENTER.x) < 1.4 && Math.abs(tmpVec.z - SHELF_CENTER.z) < 1.6) || tmpVec.x > 2.65;
+
+      if (nearTrash) {
+        snapCandidate = null; snapLine.visible = false;
+        setZoneBanner(`RELEASE TO DELETE: ${draggedPart.userData.label}`, 'trash');
+      } else if (nearShelf) {
+        snapCandidate = null; snapLine.visible = false;
+        setZoneBanner(`RELEASE TO PUT ON PARTS SHELF: ${draggedPart.userData.label}`, 'shelf');
+      } else {
+        snapCandidate = findNearestSocket(draggedPart);
+        if (snapCandidate) {
+          snapLine.visible = true;
+          const posArr = snapLine.geometry.attributes.position;
+          posArr.setXYZ(0, tmpVec.x, tmpVec.y, tmpVec.z);
+          posArr.setXYZ(1, snapCandidate.worldPos.x, snapCandidate.worldPos.y, snapCandidate.worldPos.z);
+          posArr.needsUpdate = true;
+          setZoneBanner(`MAGNETIC SNAP -> ${snapCandidate.targetPart.userData.label} (${snapCandidate.socket.label})`);
+        } else {
+          snapLine.visible = false;
+          setZoneBanner(`POSITIONING: ${draggedPart.userData.label} (Release to place | 2nd hand rotates)`);
+        }
+      }
+      updateSocketVisibility();
+    }
+
+    function endDrag() {
+      if (!draggedPart) return;
+      const part = draggedPart;
+      draggedPart = null;
+      dragBasePalm = null;
+      snapLine.visible = false;
+      controls.enabled = true;
+      canvas.classList.remove('build-grab');
+      setZoneBanner('');
+
+      const wp = new THREE.Vector3();
+      part.getWorldPosition(wp);
+      const nearTrash = Math.hypot(wp.x - TRASH_CENTER.x, wp.z - TRASH_CENTER.z) < 1.2 || wp.x < -2.8;
+      const nearShelf = (Math.abs(wp.x - SHELF_CENTER.x) < 1.4 && Math.abs(wp.z - SHELF_CENTER.z) < 1.6) || wp.x > 2.65;
+
+      if (nearTrash) {
+        deletePart(part, true);
+      } else if (nearShelf) {
+        placeOnShelf(part);
+      } else if (snapCandidate) {
+        attachPartToSocket(part, snapCandidate.targetPart, snapCandidate.socket);
+        toast(`Snapped "${part.userData.label}" -> ${snapCandidate.targetPart.userData.label}`);
+      } else {
+        // Attach free-placed part to root so it orbits cleanly WITH the whole assembly!
+        root.attach(part);
+        part.userData.zone = 'assembly';
+        part.userData.baseLocalPos.copy(part.position);
+        toast(`Placed "${part.userData.label}" — flash 2 fingers (Peace) to rotate it!`);
+      }
+      snapCandidate = null;
+      selectPart(allParts.includes(part) ? part : null);
+      updateSocketVisibility();
+    }
+
+    // Mouse controls (works in Unified & Build mode; empty-space drag orbits smoothly!)
+    function getMouseNDC(e) {
+      const r = canvas.getBoundingClientRect();
+      return {
+        x: ((e.clientX - r.left) / r.width) * 2 - 1,
+        y: -((e.clientY - r.top) / r.height) * 2 + 1,
+      };
+    }
+
+    canvas.addEventListener('pointerdown', (e) => {
+      if (!canManipulateParts() || e.button !== 0) return;
+      const ndc = getMouseNDC(e);
+      const hit = pickPartAtNDC(ndc.x, ndc.y);
+      if (hit && !hit.userData.lockedBase) {
+        startDrag(hit, ndc.x, ndc.y);
+      } else if (hit) {
+        selectPart(hit);
+      }
+      // If clicking empty space, OrbitControls handles camera orbit seamlessly!
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      if (!canManipulateParts()) return;
+      const ndc = getMouseNDC(e);
+      if (draggedPart) {
+        moveDrag(ndc.x, ndc.y);
+      } else {
+        const hit = pickPartAtNDC(ndc.x, ndc.y);
+        if (hit !== hoveredPart) {
+          hoveredPart = hit;
+          canvas.classList.toggle('build-hover', Boolean(hit && !hit.userData.lockedBase));
+          refreshHighlights();
+        }
+      }
+    });
+
+    // While dragging a part with mouse, scroll wheel pushes/pulls depth!
+    canvas.addEventListener('wheel', (e) => {
+      if (!draggedPart) return;
+      e.preventDefault();
+      dragPlane.constant += Math.sign(e.deltaY) * 0.25;
+      const ndc = getMouseNDC(e);
+      moveDrag(ndc.x, ndc.y);
+    }, { passive: false });
+
+    window.addEventListener('pointerup', () => {
+      if (draggedPart) endDrag();
+    });
+
+    // UI Bindings
+    document.getElementById('btnModeUnified').onclick = () => setMode('unified');
+    document.getElementById('btnModeView').onclick = () => setMode('view');
+    document.getElementById('btnModeBuild').onclick = () => setMode('build');
+    document.getElementById('btnUndo').onclick = undoLast;
+    document.querySelectorAll('[data-model]').forEach((b) => { b.onclick = () => loadModel(b.dataset.model); });
+    document.querySelectorAll('[data-spawn]').forEach((b) => { b.onclick = () => spawnPartInView(b.dataset.spawn); });
+
+    document.getElementById('slExplode').oninput = (e) => {
+      state.explode = Number(e.target.value);
+      document.getElementById('lblExplode').textContent = `${state.explode}%`;
+      applyExplode();
+    };
+    document.getElementById('slJ1').oninput = (e) => {
+      state.joints.j1 = Number(e.target.value); document.getElementById('lblJ1').textContent = `${state.joints.j1}°`; applyJoints();
+    };
+    document.getElementById('slJ2').oninput = (e) => {
+      state.joints.j2 = Number(e.target.value); document.getElementById('lblJ2').textContent = `${state.joints.j2}°`; applyJoints();
+    };
+    document.getElementById('slJ3').oninput = (e) => {
+      state.joints.j3 = Number(e.target.value); document.getElementById('lblJ3').textContent = `${state.joints.j3}°`; applyJoints();
+    };
+    document.getElementById('slGrip').oninput = (e) => {
+      state.joints.grip = Number(e.target.value) / 100; document.getElementById('lblGrip').textContent = `${e.target.value}%`; applyJoints();
+    };
+
+    document.getElementById('btnReset').onclick = () => loadModel(state.model);
+    document.getElementById('btnSnap').onclick = (e) => {
+      state.snapEnabled = !state.snapEnabled;
+      e.target.textContent = state.snapEnabled ? 'SNAP: ON' : 'SNAP: OFF';
+      e.target.classList.toggle('active', state.snapEnabled);
+      updateSocketVisibility();
+      toast(state.snapEnabled ? 'Magnetic socket snapping ON' : 'Free placement mode (SNAP OFF)');
+    };
+    document.getElementById('btnSpin').onclick = (e) => {
+      state.autoSpin = !state.autoSpin; e.target.classList.toggle('active', state.autoSpin);
+    };
+    document.getElementById('btnWire').onclick = (e) => {
+      state.wireframe = !state.wireframe; e.target.classList.toggle('active', state.wireframe);
+      scene.traverse((o) => { if (o.userData?.isWire) o.visible = state.wireframe; });
+    };
+    document.getElementById('btnShowSockets').onclick = (e) => {
+      state.showSockets = !state.showSockets; e.target.classList.toggle('active', state.showSockets); updateSocketVisibility();
+    };
+
+    // Inspector actions
+    document.getElementById('actRotY').onclick = () => { if (selectedPart) selectedPart.rotation.y += Math.PI / 4; };
+    document.getElementById('actRotX').onclick = () => { if (selectedPart) selectedPart.rotation.x += Math.PI / 4; };
+    document.getElementById('actRotZ').onclick = () => { if (selectedPart) selectedPart.rotation.z += Math.PI / 4; };
+    document.getElementById('actScaleUp').onclick = () => { if (selectedPart) { selectedPart.scale.multiplyScalar(1.15); selectPart(selectedPart); } };
+    document.getElementById('actScaleDn').onclick = () => { if (selectedPart) { selectedPart.scale.multiplyScalar(0.87); selectPart(selectedPart); } };
+    document.getElementById('actShelf').onclick = () => { if (selectedPart) placeOnShelf(selectedPart); };
+    document.getElementById('actDup').onclick = () => {
+      if (!selectedPart || selectedPart.userData.lockedBase) return;
+      const dup = spawnPartInView(selectedPart.userData.kind);
+      dup.scale.copy(selectedPart.scale);
+    };
+    document.getElementById('actDel').onclick = () => { if (selectedPart) deletePart(selectedPart, true); };
+
+    document.querySelectorAll('.cdot').forEach((dot) => {
+      dot.onclick = () => {
+        if (!selectedPart) return;
+        const hex = Number(dot.dataset.col);
+        selectedPart.userData.colorHex = hex;
+        selectedPart.traverse((o) => {
+          if (o.userData?.isBodyMesh && o.material) {
+            o.userData.baseColor = hex; o.material.color.setHex(hex); o.material.emissive.setHex(hex);
+          } else if (o.userData?.isWire && o.material) {
+            o.material.color.setHex(hex);
+          }
+        });
+      };
+    });
+
+    // Save / Load JSON + GLB
+    document.getElementById('btnSaveJson').onclick = () => {
+      const data = allParts.map((p) => ({
+        id: p.userData.id, kind: p.userData.kind, label: p.userData.label,
+        colorHex: p.userData.colorHex, lockedBase: p.userData.lockedBase, zone: p.userData.zone,
+        pos: p.position.toArray(), rot: [p.rotation.x, p.rotation.y, p.rotation.z], scale: p.scale.x,
+        parentId: p.userData.attachedTo ? p.userData.attachedTo.parentPart.userData.id : null,
+        socketName: p.userData.attachedTo ? p.userData.attachedTo.socket.name : null,
+      }));
+      const blob = new Blob([JSON.stringify({ version: 3, model: state.model, parts: data }, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `jarvis_3d_${state.model}.json`; a.click();
+      toast('Saved assembly blueprint (.json)');
+    };
+    document.getElementById('btnLoadJson').onclick = () => document.getElementById('jsonInput').click();
+    document.getElementById('jsonInput').onchange = async (e) => {
+      const f = e.target.files?.[0]; if (!f) return;
+      try {
+        const parsed = JSON.parse(await f.text());
+        clearScene();
+        const byId = {};
+        for (const item of parsed.parts || []) {
+          const p = createPart(item.kind, { id: item.id, label: item.label, colorHex: item.colorHex, lockedBase: item.lockedBase, zone: item.zone });
+          p.scale.setScalar(item.scale || 1);
+          byId[item.id] = { part: p, item };
+          if (!item.parentId) {
+            (item.zone === 'assembly' ? root : freeGroup).add(p);
+            p.position.fromArray(item.pos || [0, 0, 0]);
+            p.rotation.set(...(item.rot || [0, 0, 0]));
+            p.userData.baseLocalPos.copy(p.position);
+          }
+        }
+        for (const { part, item } of Object.values(byId)) {
+          if (item.parentId && byId[item.parentId]) {
+            const parent = byId[item.parentId].part;
+            const sock = parent.userData.sockets.find((s) => s.name === item.socketName) || parent.userData.sockets[0];
+            if (sock) attachPartToSocket(part, parent, sock); else freeGroup.add(part);
+          }
+        }
+        updateShelfUI(); updateSocketVisibility(); toast(`Loaded "${f.name}"`);
+      } catch (err) { toast('Invalid JSON: ' + err.message); }
+    };
+    document.getElementById('btnLoadGlb').onclick = () => document.getElementById('glbInput').click();
+    document.getElementById('glbInput').onchange = (e) => {
+      const f = e.target.files?.[0]; if (!f) return;
+      new GLTFLoader().load(URL.createObjectURL(f), (gltf) => {
+        const wrap = new THREE.Group();
+        wrap.userData = {
+          isPart: true, id: `glb_${partSeq++}`, kind: 'glb', label: f.name.toUpperCase(),
+          colorHex: 0x38f3ff, lockedBase: false, sockets: [], attachedTo: null,
+          zone: 'free', explodeDir: new THREE.Vector3(0, 0.4, 0), baseLocalPos: new THREE.Vector3(),
+        };
+        const obj = gltf.scene;
+        const sz = new THREE.Box3().setFromObject(obj).getSize(new THREE.Vector3()).length() || 1;
+        obj.scale.setScalar(2.6 / sz);
+        obj.traverse((o) => { if (o.isMesh) { o.userData.partRoot = wrap; o.userData.isBodyMesh = true; } });
+        wrap.add(obj); addSocket(wrap, 'top', 'GLB TOP', [0, 1.4, 0]);
+        allParts.push(wrap); freeGroup.add(wrap); wrap.position.set(0, 0.6, 0);
+        selectPart(wrap); toast(`Imported ${f.name} as movable 3D part`);
+      });
+    };
+    document.getElementById('btnExportGlb').onclick = () => {
+      new GLTFExporter().parse(root, (buf) => {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([buf], { type: 'model/gltf-binary' }));
+        a.download = `jarvis_3d_${state.model}.glb`; a.click();
+        toast('Exported assembly (.glb)');
+      }, (err) => toast('Export error: ' + err), { binary: true });
+    };
+
+    // Keyboard shortcuts
+    window.addEventListener('keydown', (e) => {
+      if (e.target.tagName === 'INPUT') return;
+      const k = e.key.toLowerCase();
+      if (k === 'u') setMode('unified');
+      else if (k === 'b') setMode('build');
+      else if (k === 'v') setMode('view');
+      else if (k === 'm') toggleVoice();
+      else if (k === 'c') toggleCoPilot();
+      else if (k === 'z' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); undoLast(); }
+      else if ((k === 'delete' || k === 'backspace') && selectedPart && canManipulateParts()) deletePart(selectedPart, true);
+    });
+
+    // WebSocket bridge (:8765)
+    function connectWS() {
+      const wb = document.getElementById('wsBadge');
+      try {
+        const ws = new WebSocket('ws://127.0.0.1:8765');
+        ws.onopen = () => { wb.textContent = 'WS: LIVE'; wb.className = 'badge ok'; };
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === 'spawn_3d' && msg.model) loadModel(msg.model);
+            else if (msg.type === '3d_cmd') handleVoiceCommand(msg.text || msg.action || '');
+          } catch {}
+        };
+        ws.onclose = () => { wb.textContent = 'WS: OFF'; wb.className = 'badge'; setTimeout(connectWS, 3500); };
+      } catch { setTimeout(connectWS, 3500); }
+    }
+    connectWS();
+
+    // =========================================================================
+    // MEDIAPIPE HAND GESTURES — UNIFIED CO-PILOT (ZOOM + ORBIT + MOVE + ROTATE!)
+    // =========================================================================
+    let handLandmarker = null, stream = null, handsActive = false, lastVt = -1;
+    let prevTwoHandDist = null, prevOrbitX = null, prevOrbitY = null;
+    let prevRotX = null, prevRotY = null, prevH2X = null, prevH2Y = null;
+    let prevWx = null, prevWy = null, fistSince = 0, openSince = 0;
+    let handPinching = false, curX = window.innerWidth / 2, curY = window.innerHeight / 2;
+
+    const dist2 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+    const ext = (lm, t, p) => dist2(lm[t], lm[0]) > dist2(lm[p], lm[0]) * 1.16;
+    const curled = (lm, t, p) => dist2(lm[t], lm[0]) < dist2(lm[p], lm[0]) * 1.06;
+
+    async function ensureHands() {
+      if (handLandmarker) return handLandmarker;
+      const mp = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.mjs');
+      const vision = await mp.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm');
+      const modelAssetPath = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+      handLandmarker = await mp.HandLandmarker.createFromOptions(vision, {
+        baseOptions: { modelAssetPath, delegate: 'GPU' },
+        runningMode: 'VIDEO', numHands: 2,
+      }).catch(() => mp.HandLandmarker.createFromOptions(vision, {
+        baseOptions: { modelAssetPath, delegate: 'CPU' },
+        runningMode: 'VIDEO', numHands: 2,
+      }));
+      return handLandmarker;
+    }
+
+    function isTightFist(lm, ps) {
+      const pc = { x: (lm[0].x+lm[5].x+lm[9].x+lm[13].x+lm[17].x)/5, y: (lm[0].y+lm[5].y+lm[9].y+lm[13].y+lm[17].y)/5 };
+      for (const [t, p] of [[8,6],[12,10],[16,14],[20,18]]) {
+        if (dist2(lm[t], lm[0]) > dist2(lm[p], lm[0]) * 1.02 || dist2(lm[t], pc) > ps * 0.78) return false;
+      }
+      return Math.min(dist2(lm[4], lm[6]), dist2(lm[4], lm[10]), dist2(lm[4], pc)) <= ps * 0.72;
+    }
+
+    // 2-Fingers Up (Peace / V-Sign) = ROTATE SELECTED PART!
+    function isPeaceRotate(lm) {
+      return ext(lm, 8, 6) && ext(lm, 12, 10) && curled(lm, 16, 14) && curled(lm, 20, 18);
+    }
+
+    // 1-Finger Point (Index only) = AIM AIR CURSOR
+    function isIndexPoint(lm) {
+      return ext(lm, 8, 6) && curled(lm, 12, 10) && curled(lm, 16, 14) && curled(lm, 20, 18);
+    }
+
+    // Open Palm (all 4 fingers open) = ORBIT ASSEMBLY
+    function isOpenPalm(lm) {
+      return ext(lm, 8, 6) && ext(lm, 12, 10) && ext(lm, 16, 14) && ext(lm, 20, 18);
+    }
+
+    function loopHands() {
+      if (!handsActive) return;
+      const v = document.getElementById('camVid');
+      const c = document.getElementById('camCvs');
+      const g = c.getContext('2d');
+      const st = document.getElementById('camStatus');
+      const gb = document.getElementById('gestureBadge');
+      const cursorEl = document.getElementById('airCursor');
+
+      if (v.readyState >= 2 && handLandmarker) {
+        const now = performance.now();
+        if (v.currentTime !== lastVt) {
+          lastVt = v.currentTime;
+          const res = handLandmarker.detectForVideo(v, now);
+          g.save(); g.scale(-1, 1); g.globalAlpha = 0.42; g.drawImage(v, -c.width, 0, c.width, c.height); g.restore();
+          const hands = res.landmarks || [];
+
+          if (hands.length >= 1) {
+            const lm = hands[0];
+            const ps = Math.max(0.05, dist2(lm[0], lm[9]));
+            const wMove = prevWx !== null ? Math.hypot(lm[0].x - prevWx, lm[0].y - prevWy) : 0;
+            prevWx = lm[0].x; prevWy = lm[0].y;
+            const palmOpen = isOpenPalm(lm);
+
+            // Tight Fist Lock / Open Hand Immediate Unlock (user preference)
+            if (isTightFist(lm, ps) && wMove < 0.022 && !draggedPart) {
+              if (!fistSince) fistSince = now;
+              if (now - fistSince > 350) {
+                state.locked = true;
+                gb.textContent = 'LOCKED'; gb.className = 'badge locked';
+              }
+              st.textContent = 'LOCKED (OPEN HAND)';
+              cursorEl.style.display = 'none';
+              handRotatingPart = false;
+            } else {
+              fistSince = 0;
+              if (state.locked && palmOpen) {
+                if (!openSince) openSince = now;
+                if (now - openSince > 140) {
+                  state.locked = false;
+                  gb.textContent = 'HANDS: LIVE'; gb.className = 'badge ok';
+                  openSince = 0;
+                }
+              } else { openSince = 0; }
+
+              if (!state.locked) {
+                if (state.mode === 'view') {
+                  // --- PURE VIEW MODE ---
+                  cursorEl.style.display = 'none';
+                  handRotatingPart = false;
+                  if (hands.length >= 2) {
+                    const d = dist2(hands[0][9], hands[1][9]);
+                    if (prevTwoHandDist !== null) {
+                      const delta = d - prevTwoHandDist;
+                      state.explode = Math.max(0, Math.min(100, state.explode + delta * 180));
+                      document.getElementById('slExplode').value = state.explode;
+                      document.getElementById('lblExplode').textContent = `${Math.round(state.explode)}%`;
+                      applyExplode();
+                      zoomCameraByFactor(1 - delta * 0.45);
+                    }
+                    prevTwoHandDist = d; prevOrbitX = null;
+                    st.textContent = `2-HAND EXPLODE: ${Math.round(state.explode)}%`;
+                  } else {
+                    prevTwoHandDist = null;
+                    const hx = 1 - lm[9].x;
+                    if (prevOrbitX !== null) {
+                      root.rotation.y += (hx - prevOrbitX) * 6.0;
+                      state.autoSpin = false; document.getElementById('btnSpin').classList.remove('active');
+                    }
+                    prevOrbitX = hx;
+                    state.joints.grip = Math.max(0, Math.min(1, (dist2(lm[4], lm[8]) / ps - 0.16) / 1.05));
+                    applyJoints();
+                    st.textContent = 'ORBIT + GRIPPER';
+                  }
+                } else {
+                  // --- UNIFIED CO-PILOT & BUILD MODE ---
+                  const pinchRatio = dist2(lm[4], lm[8]) / ps;
+                  const wasPinching = handPinching;
+                  if (!handPinching && pinchRatio < 0.40) handPinching = true;
+                  else if (handPinching && pinchRatio > 0.56) handPinching = false;
+
+                  // Priority 1: Currently Grabbing/Moving a Part (Pinch) — AND 2nd hand can rotate it live!
+                  if (handPinching || draggedPart) {
+                    handRotatingPart = false;
+                    prevTwoHandDist = null; prevOrbitX = null; prevRotX = null;
+                    const rawX = (1 - (lm[8].x * 0.7 + lm[4].x * 0.3)) * window.innerWidth;
+                    const rawY = (lm[8].y * 0.7 + lm[4].y * 0.3) * window.innerHeight;
+                    curX = curX * 0.62 + rawX * 0.38;
+                    curY = curY * 0.62 + rawY * 0.38;
+                    cursorEl.style.display = 'block';
+                    cursorEl.style.left = `${curX}px`;
+                    cursorEl.style.top = `${curY}px`;
+                    const ndcX = (curX / window.innerWidth) * 2 - 1;
+                    const ndcY = -(curY / window.innerHeight) * 2 + 1;
+
+                    if (handPinching) {
+                      cursorEl.className = 'grabbing';
+                      if (!wasPinching && !draggedPart) {
+                        const domEl = document.elementFromPoint(curX, curY);
+                        const spawnBtn = domEl?.closest?.('[data-spawn]');
+                        if (spawnBtn) {
+                          spawnPartInView(spawnBtn.dataset.spawn);
+                        } else {
+                          let hit = pickPartAtNDC(ndcX, ndcY);
+                          // Convenience: if you pinch slightly off a newly selected free part, still grab it if close
+                          if (!hit && selectedPart && !selectedPart.userData.lockedBase && selectedPart.userData.zone === 'free') {
+                            hit = selectedPart;
+                          }
+                          if (hit) startDrag(hit, ndcX, ndcY, ps);
+                        }
+                      } else if (draggedPart) {
+                        moveDrag(ndcX, ndcY, ps);
+                        // BONUS: If 2nd hand is visible while holding a part, 2nd hand rotates the held part live!
+                        if (hands.length >= 2) {
+                          const h2 = hands[1];
+                          const h2x = 1 - h2[9].x, h2y = h2[9].y;
+                          if (prevH2X !== null) {
+                            draggedPart.rotation.y += (h2x - prevH2X) * 7.0;
+                            draggedPart.rotation.x += (h2y - prevH2Y) * 5.0;
+                          }
+                          prevH2X = h2x; prevH2Y = h2y;
+                          st.textContent = `MOVE + 2ND HAND ROTATE`;
+                        } else {
+                          prevH2X = null;
+                          st.textContent = `MOVE: ${draggedPart.userData.label}`;
+                        }
+                      }
+                    } else {
+                      if (draggedPart) endDrag();
+                      prevH2X = null;
+                    }
+                  }
+                  // Priority 2: 2 Open Hands in UNIFIED mode = SMOOTH CAMERA ZOOM IN / OUT!
+                  else if (hands.length >= 2 && state.mode === 'unified') {
+                    cursorEl.style.display = 'none';
+                    handRotatingPart = false; prevOrbitX = null; prevRotX = null;
+                    const d = dist2(hands[0][9], hands[1][9]);
+                    if (prevTwoHandDist !== null) {
+                      const delta = d - prevTwoHandDist;
+                      zoomCameraByFactor(1 - delta * 2.2);
+                    }
+                    prevTwoHandDist = d;
+                    st.textContent = '2-HAND ZOOM (SAY "ADD A SERVO MOTOR")';
+                  }
+                  // Priority 3: 2-Fingers Up (Peace / V-Sign) = ROTATE SELECTED PART IN 3D!
+                  else if (isPeaceRotate(lm) && selectedPart && !selectedPart.userData.lockedBase) {
+                    prevTwoHandDist = null; prevOrbitX = null;
+                    handRotatingPart = true;
+                    const rx = 1 - lm[8].x;
+                    const ry = lm[8].y;
+                    cursorEl.style.display = 'block';
+                    cursorEl.style.left = `${rx * window.innerWidth}px`;
+                    cursorEl.style.top = `${ry * window.innerHeight}px`;
+                    cursorEl.className = 'rotating';
+                    if (prevRotX !== null) {
+                      selectedPart.rotation.y += (rx - prevRotX) * 7.5;
+                      selectedPart.rotation.x += (ry - prevRotY) * 5.5;
+                    }
+                    prevRotX = rx; prevRotY = ry;
+                    gb.textContent = 'ROTATING PART'; gb.className = 'badge rotate';
+                    setZoneBanner(`ROTATING: ${selectedPart.userData.label} (Move 2 fingers left/right/up/down)`, 'rotate');
+                    refreshHighlights();
+                    st.textContent = `ROTATE: ${selectedPart.userData.label}`;
+                  }
+                  // Priority 4: 1-Hand Open Palm in UNIFIED mode = ORBIT WHOLE ASSEMBLY!
+                  else if (palmOpen && state.mode === 'unified') {
+                    if (handRotatingPart) { handRotatingPart = false; setZoneBanner(''); gb.textContent = 'HANDS: LIVE'; gb.className = 'badge ok'; refreshHighlights(); }
+                    prevTwoHandDist = null; prevRotX = null;
+                    cursorEl.style.display = 'none';
+                    const ox = 1 - lm[9].x;
+                    const oy = lm[9].y;
+                    if (prevOrbitX !== null) {
+                      root.rotation.y += (ox - prevOrbitX) * 5.2;
+                      camera.position.y = THREE.MathUtils.clamp(camera.position.y + (oy - prevOrbitY) * 4.0, 0.8, 10.5);
+                      state.autoSpin = false; document.getElementById('btnSpin').classList.remove('active');
+                    }
+                    prevOrbitX = ox; prevOrbitY = oy;
+                    st.textContent = 'PALM ORBIT (POINT/PINCH PART)';
+                  }
+                  // Priority 5: Index Point / Hover = AIM AIR CURSOR AT PARTS
+                  else {
+                    if (handRotatingPart) { handRotatingPart = false; setZoneBanner(''); gb.textContent = 'HANDS: LIVE'; gb.className = 'badge ok'; }
+                    prevTwoHandDist = null; prevOrbitX = null; prevRotX = null;
+                    const rawX = (1 - lm[8].x) * window.innerWidth;
+                    const rawY = lm[8].y * window.innerHeight;
+                    curX = curX * 0.62 + rawX * 0.38;
+                    curY = curY * 0.62 + rawY * 0.38;
+                    cursorEl.style.display = 'block';
+                    cursorEl.style.left = `${curX}px`;
+                    cursorEl.style.top = `${curY}px`;
+                    const ndcX = (curX / window.innerWidth) * 2 - 1;
+                    const ndcY = -(curY / window.innerHeight) * 2 + 1;
+                    const hit = pickPartAtNDC(ndcX, ndcY);
+                    hoveredPart = hit;
+                    cursorEl.className = hit ? 'hover' : '';
+                    refreshHighlights();
+                    st.textContent = hit ? `PINCH TO GRAB: ${hit.userData.label}` : 'POINT & PINCH PART';
+                  }
+                }
+              }
+            }
+          } else {
+            prevTwoHandDist = null; prevOrbitX = null; prevRotX = null; prevH2X = null;
+            cursorEl.style.display = 'none';
+            if (handRotatingPart) { handRotatingPart = false; setZoneBanner(''); refreshHighlights(); }
+            if (handPinching && draggedPart) { handPinching = false; endDrag(); }
+            st.textContent = 'SHOW HAND';
+          }
+        }
+      }
+      requestAnimationFrame(loopHands);
+    }
+
+    async function setHands(enable) {
+      const btn = document.getElementById('btnHands');
+      const box = document.getElementById('camBox');
+      const gb = document.getElementById('gestureBadge');
+      if (!enable) {
+        handsActive = false;
+        if (stream) stream.getTracks().forEach((t) => t.stop());
+        box.classList.remove('show');
+        document.getElementById('airCursor').style.display = 'none';
+        btn.textContent = 'HANDS: OFF';
+        gb.textContent = 'HANDS: OFF'; gb.className = 'badge';
+        updateCoPilotButton();
+        return;
+      }
+      if (handsActive) return;
+      btn.textContent = 'LOADING...';
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 }, audio: false });
+        const v = document.getElementById('camVid'); v.srcObject = stream; await v.play();
+        await ensureHands();
+        handsActive = true; box.classList.add('show'); btn.textContent = 'HANDS: ON';
+        gb.textContent = 'HANDS: LIVE'; gb.className = 'badge ok';
+        updateCoPilotButton();
+        loopHands();
+      } catch (err) {
+        btn.textContent = 'HANDS: OFF';
+        updateCoPilotButton();
+        alert('Camera blocked or busy (close main HUD HANDS or click POP OUT): ' + (err.message || err));
+      }
+    }
+    document.getElementById('btnHands').onclick = () => setHands(!handsActive);
+
+    // =========================================================================
+    // VOICE COMMAND ENGINE (Browser Web Speech + Offline :8096 Windows Fallback)
+    // =========================================================================
+    const UPG_BASE = 'http://127.0.0.1:8096';
+    let voiceMode = 'off'; // 'off' | 'browser' | 'local'
+    let recognition = null;
+    let localPollTimer = null;
+    let lastCmdSeq = 0;
+    let lastCmdText = '';
+    let lastCmdTime = 0;
+
+    function showVoicePill(text, listening = true) {
+      const pill = document.getElementById('voicePill');
+      if (!text) { pill.className = ''; return; }
+      pill.textContent = text;
+      pill.className = listening ? 'show listening' : 'show';
+    }
+
+    function updateCoPilotButton() {
+      const cb = document.getElementById('btnCoPilot');
+      const live = handsActive && voiceMode !== 'off';
+      cb.classList.toggle('live', live);
+      cb.textContent = live ? 'VOICE + HANDS: LIVE' : 'VOICE + HANDS (C)';
+    }
+
+    function updateVoiceButton() {
+      const btn = document.getElementById('btnVoice');
+      if (voiceMode === 'off') {
+        btn.textContent = 'VOICE: OFF'; btn.className = 'green'; showVoicePill('');
+      } else if (voiceMode === 'browser') {
+        btn.textContent = 'VOICE: ON'; btn.className = 'voice-live';
+      } else {
+        btn.textContent = 'VOICE: LOCAL'; btn.className = 'voice-live';
+      }
+      updateCoPilotButton();
+    }
+
+    function handleVoiceCommand(rawText) {
+      const t = String(rawText || '').trim().toLowerCase();
+      if (!t) return false;
+      const now = Date.now();
+      if (t === lastCmdText && (now - lastCmdTime) < 1100) return false;
+
+      let matched = null;
+      // Flexible verb + optional article ("add a servo motor", "bring me a laser", "spawn servo")
+      const ADD = '(?:add|spawn|bring|create|insert|put|give\\s+me|new)\\s+(?:a|an|the|one|me\\s+a)?\\s*';
+
+      // 1. Spawn parts RIGHT IN FRONT OF YOUR CURRENT VIEW!
+      if (new RegExp(`\\b${ADD}(?:servo\\s*motor|servo\\s*joint|servo|motor)\\b`).test(t) || /\bservo\s+motor\b/.test(t)) {
+        spawnPartInView('servo_motor'); matched = '+ SERVO MOTOR';
+      } else if (new RegExp(`\\b${ADD}(?:arm\\s*link|robot\\s*link|link)\\b`).test(t)) {
+        spawnPartInView('arm_link'); matched = '+ ARM LINK';
+      } else if (new RegExp(`\\b${ADD}(?:claw\\s*gripper|claw|gripper)\\b`).test(t)) {
+        spawnPartInView('claw_gripper'); matched = '+ CLAW GRIPPER';
+      } else if (new RegExp(`\\b${ADD}(?:laser\\s*welder|laser|welder)\\b`).test(t)) {
+        spawnPartInView('laser_welder'); matched = '+ LASER WELDER';
+      } else if (new RegExp(`\\b${ADD}(?:sensor\\s*pod|sensor|camera)\\b`).test(t)) {
+        spawnPartInView('sensor_pod'); matched = '+ SENSOR POD';
+      } else if (new RegExp(`\\b${ADD}(?:thruster|booster|jet)\\b`).test(t)) {
+        spawnPartInView('thruster'); matched = '+ THRUSTER';
+      } else if (new RegExp(`\\b${ADD}(?:box|cube|block)\\b`).test(t)) {
+        spawnPartInView('prim_box'); matched = '+ BOX BLOCK';
+      } else if (new RegExp(`\\b${ADD}(?:cylinder|tube|pipe)\\b`).test(t)) {
+        spawnPartInView('prim_cyl'); matched = '+ CYLINDER';
+      } else if (new RegExp(`\\b${ADD}(?:sphere|ball)\\b`).test(t)) {
+        spawnPartInView('prim_sphere'); matched = '+ SPHERE';
+      } else if (new RegExp(`\\b${ADD}(?:nose\\s*cone|cone)\\b`).test(t)) {
+        spawnPartInView('prim_cone'); matched = '+ NOSE CONE';
+      } else if (new RegExp(`\\b${ADD}(?:holo\\s*ring|ring)\\b`).test(t)) {
+        spawnPartInView('prim_ring'); matched = '+ HOLO RING';
+      } else if (new RegExp(`\\b${ADD}(?:chassis\\s*plate|plate|chassis)\\b`).test(t)) {
+        spawnPartInView('prim_plate'); matched = '+ CHASSIS PLATE';
+      }
+      // 2. Modes
+      else if (/\b(co-?pilot mode|unified mode|both mode|normal workbench)\b/.test(t)) {
+        setMode('unified'); matched = 'CO-PILOT MODE';
+      } else if (/\b(build mode|builder mode|edit mode|assembly mode|switch to build|go to build)\b/.test(t)) {
+        setMode('build'); matched = 'BUILD MODE';
+      } else if (/\b(view mode|inspect mode|switch to view|go to view|exit build)\b/.test(t)) {
+        setMode('view'); matched = 'VIEW MODE';
+      }
+      // 3. Zoom & Explode
+      else if (/\b(zoom in|closer|move closer)\b/.test(t)) {
+        zoomCameraByFactor(0.75); matched = 'ZOOM IN';
+      } else if (/\b(zoom out|further|farther|pull back)\b/.test(t)) {
+        zoomCameraByFactor(1.32); matched = 'ZOOM OUT';
+      } else if (/\b(explode|split parts|separate parts)\b/.test(t)) {
+        state.explode = 85; document.getElementById('slExplode').value = 85; document.getElementById('lblExplode').textContent = '85%'; applyExplode();
+        matched = 'EXPLODE 85%';
+      } else if (/\b(assemble|reassemble|collapse|put together)\b/.test(t)) {
+        state.explode = 0; document.getElementById('slExplode').value = 0; document.getElementById('lblExplode').textContent = '0%'; applyExplode();
+        matched = 'ASSEMBLE';
+      }
+      // 4. Part Rotation, Snap, Scale, Shelf, Delete
+      else if (/\b(snap off|free place|disable snap|no snap)\b/.test(t)) {
+        if (state.snapEnabled) document.getElementById('btnSnap').click(); matched = 'SNAP OFF';
+      } else if (/\b(snap on|enable snap|magnetic snap)\b/.test(t)) {
+        if (!state.snapEnabled) document.getElementById('btnSnap').click(); matched = 'SNAP ON';
+      } else if (/\b(rotate left|turn left)\b/.test(t)) {
+        if (selectedPart) { selectedPart.rotation.y -= Math.PI / 4; matched = 'ROTATE LEFT'; }
+      } else if (/\b(rotate right|turn right|rotate part|rotate)\b/.test(t)) {
+        if (selectedPart) { selectedPart.rotation.y += Math.PI / 4; matched = 'ROTATE RIGHT'; }
+      } else if (/\b(rotate up|tilt up|flip part|flip)\b/.test(t)) {
+        if (selectedPart) { selectedPart.rotation.x += Math.PI / 4; matched = 'ROTATE X'; }
+      } else if (/\b(rotate down|tilt down)\b/.test(t)) {
+        if (selectedPart) { selectedPart.rotation.x -= Math.PI / 4; matched = 'ROTATE X-'; }
+      } else if (/\b(scale up|make bigger|bigger)\b/.test(t)) {
+        if (selectedPart) { document.getElementById('actScaleUp').click(); matched = 'SCALE +'; }
+      } else if (/\b(scale down|make smaller|smaller)\b/.test(t)) {
+        if (selectedPart) { document.getElementById('actScaleDn').click(); matched = 'SCALE -'; }
+      } else if (/\b(put on shelf|put it away|put away|set aside)\b/.test(t)) {
+        if (selectedPart) { placeOnShelf(selectedPart); matched = 'PUT ON SHELF'; }
+      } else if (/\b(delete part|remove part|discard part|delete this|remove this|trash it)\b/.test(t)) {
+        if (selectedPart) { deletePart(selectedPart, true); matched = 'DELETE PART'; }
+      } else if (/\b(undo|bring back|restore part)\b/.test(t)) {
+        undoLast(); matched = 'UNDO';
+      } else if (/\b(duplicate|clone part|copy part)\b/.test(t)) {
+        if (selectedPart && !selectedPart.userData.lockedBase) { document.getElementById('actDup').click(); matched = 'CLONED'; }
+      }
+      // 5. Switch Assemblies & Hands
+      else if (/\b(robotic arm|robo arm|roboarm)\b/.test(t)) { loadModel('roboarm'); matched = 'ROBOARM'; }
+      else if (/\b(load drone|show drone|drone)\b/.test(t)) { loadModel('drone'); matched = 'DRONE'; }
+      else if (/\b(arc reactor|load reactor|reactor)\b/.test(t)) { loadModel('reactor'); matched = 'REACTOR'; }
+      else if (/\b(sandbox|blank build|empty build)\b/.test(t)) { loadModel('sandbox'); matched = 'SANDBOX'; }
+      else if (/\b(reset model|reset arm|reset scene|reset)\b/.test(t)) { loadModel(state.model); matched = 'RESET'; }
+      else if (/\b(hands on|start hands|enable hands)\b/.test(t)) { setHands(true); matched = 'HANDS ON'; }
+      else if (/\b(hands off|stop hands|disable hands)\b/.test(t)) { setHands(false); matched = 'HANDS OFF'; }
+      else if (/\b(unlock|unlock gestures)\b/.test(t)) {
+        state.locked = false;
+        const gb = document.getElementById('gestureBadge');
+        gb.textContent = handsActive ? 'HANDS: LIVE' : 'HANDS: OFF';
+        gb.className = handsActive ? 'badge ok' : 'badge';
+        matched = 'UNLOCKED';
+      } else if (/\b(lock|lock gestures)\b/.test(t)) {
+        state.locked = true;
+        const gb = document.getElementById('gestureBadge');
+        gb.textContent = 'LOCKED'; gb.className = 'badge locked';
+        matched = 'LOCKED';
+      }
+
+      if (matched) {
+        lastCmdText = t; lastCmdTime = now;
+        showVoicePill(`VOICE CMD: ${matched}`, true);
+        return true;
+      }
+      return false;
+    }
+
+    async function startLocalVoiceFallback(reason = '') {
+      stopBrowserVoice();
+      try {
+        const res = await fetch(`${UPG_BASE}/hud/3d_voice`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: true }),
+        }).then((r) => r.json());
+        if (!res.ok) throw new Error(res.error || 'Local voice failed');
+        voiceMode = 'local';
+        lastCmdSeq = res.seq || 0;
+        updateVoiceButton();
+        showVoicePill('VOICE (OFFLINE WIN): SAY "ADD A SERVO MOTOR" / "ZOOM IN"', true);
+        if (reason) toast(`Using offline Windows voice (${reason})`, 2800);
+        clearInterval(localPollTimer);
+        localPollTimer = setInterval(async () => {
+          if (voiceMode !== 'local') return;
+          try {
+            const d = await fetch(`${UPG_BASE}/hud/3d_cmd?since=${lastCmdSeq}`).then((r) => r.json());
+            if (Array.isArray(d.commands)) {
+              for (const item of d.commands) {
+                if (item.seq > lastCmdSeq) { lastCmdSeq = item.seq; handleVoiceCommand(item.text); }
+              }
+            }
+          } catch {}
+        }, 280);
+      } catch (err) {
+        voiceMode = 'off'; updateVoiceButton();
+        toast('Voice error: ' + (err.message || err), 4500);
+      }
+    }
+
+    function stopBrowserVoice() {
+      if (recognition) { try { recognition.onend = null; recognition.onerror = null; recognition.stop(); } catch {} recognition = null; }
+    }
+
+    function stopLocalVoice(useBeacon = false) {
+      clearInterval(localPollTimer); localPollTimer = null;
+      const body = JSON.stringify({ enabled: false });
+      if (useBeacon && navigator.sendBeacon) {
+        navigator.sendBeacon(`${UPG_BASE}/hud/3d_voice`, new Blob([body], { type: 'application/json' }));
+      } else {
+        fetch(`${UPG_BASE}/hud/3d_voice`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }).catch(() => {});
+      }
+    }
+
+    function stopAllVoice(useBeacon = false) {
+      const wasLocal = voiceMode === 'local';
+      voiceMode = 'off';
+      stopBrowserVoice();
+      if (wasLocal) stopLocalVoice(useBeacon);
+      updateVoiceButton();
+    }
+
+    function startBrowserVoice() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) { startLocalVoiceFallback('browser lacks Web Speech'); return; }
+      try {
+        const rec = new SR();
+        rec.lang = 'en-IN'; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 2;
+        rec.onstart = () => {
+          voiceMode = 'browser'; updateVoiceButton();
+          showVoicePill('VOICE LIVE: SAY "ADD A SERVO MOTOR" / "ROTATE RIGHT" / "ZOOM IN"', true);
+        };
+        rec.onresult = (ev) => {
+          for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            const transcript = ev.results[i][0]?.transcript || '';
+            if (transcript.trim()) showVoicePill(`HEARD: "${transcript.trim()}"`, true);
+            if (handleVoiceCommand(transcript)) break;
+          }
+        };
+        rec.onerror = (ev) => {
+          if (ev.error === 'network' || ev.error === 'service-not-allowed' || ev.error === 'audio-capture') {
+            startLocalVoiceFallback(ev.error);
+          } else if (ev.error === 'not-allowed') {
+            stopAllVoice(); toast('Mic permission denied — allow mic or use local voice', 4000);
+          }
+        };
+        rec.onend = () => {
+          if (voiceMode === 'browser') { try { rec.start(); } catch { startLocalVoiceFallback('restarting locally'); } }
+        };
+        recognition = rec; rec.start();
+      } catch { startLocalVoiceFallback('Web Speech unavailable'); }
+    }
+
+    function toggleVoice() {
+      if (voiceMode !== 'off') { stopAllVoice(); toast('Voice OFF'); }
+      else startBrowserVoice();
+    }
+
+    async function toggleCoPilot() {
+      const bothLive = handsActive && voiceMode !== 'off';
+      if (bothLive) {
+        stopAllVoice();
+        await setHands(false);
+        toast('Co-Pilot (Voice + Hands) OFF');
+      } else {
+        setMode('unified');
+        if (voiceMode === 'off') startBrowserVoice();
+        if (!handsActive) await setHands(true);
+        toast('Co-Pilot LIVE — Zoom/Orbit with hands & say "Add a servo motor"!', 3500);
+      }
+    }
+
+    document.getElementById('btnVoice').onclick = toggleVoice;
+    document.getElementById('btnCoPilot').onclick = toggleCoPilot;
+    window.addEventListener('pagehide', () => { if (voiceMode === 'local') stopAllVoice(true); });
+    window.addEventListener('beforeunload', () => { if (voiceMode === 'local') stopAllVoice(true); });
+
+    // Main render loop (THREE.Timer)
+    const timer = new THREE.Timer();
+    timer.connect(document);
+    renderer.setAnimationLoop(() => {
+      timer.update();
+      const dt = Math.min(Math.max(timer.getDelta(), 0), 0.1);
+      if (state.autoSpin && !state.locked && !draggedPart) root.rotation.y += dt * 0.25;
+      animRefs.rotors.forEach((r) => { r.rotation.z += dt * 9; });
+      animRefs.rings.forEach((r, idx) => {
+        if (idx % 2 === 0) r.rotation.z += dt * 0.45; else r.rotation.y -= dt * 0.6;
+      });
+      animRefs.horns.forEach((h, idx) => {
+        h.rotation.y = Math.sin(performance.now() * 0.0018 + idx) * 0.45;
+      });
+      if (summonPulseT > 0) {
+        summonPulseT = Math.max(0, summonPulseT - dt * 1.4);
+        const s = 1.0 + (1.0 - summonPulseT) * 1.6;
+        summonRing.scale.setScalar(s);
+        summonRing.material.opacity = summonPulseT * 0.9;
+        if (summonPulseT === 0) summonRing.visible = false;
+      }
+      if (state.mode !== 'view') {
+        const pulse = 1 + Math.sin(performance.now() * 0.005) * 0.04;
+        trashRing.scale.set(pulse, pulse, 1);
+      }
+      controls.update();
+      renderer.render(scene, camera);
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    loadModel(state.model);
+    setMode('unified');
+  </script>
+</body>
+</html>

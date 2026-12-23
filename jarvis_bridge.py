@@ -1,4 +1,13 @@
-﻿import asyncio
+"""Upgraded lean WebSocket bridge (ws://127.0.0.1:8765) for Jarvis Phase 1-4.
+
+Keeps full compatibility with existing jarvis_api.py (:8095) AND routes all
+new Phase 1-4 events (audio presets, brightness, hybrid AI router, uploads,
+macros, briefing, WhatsApp calls, OBS recorder, 3D hologram lab, YouTube queue)
+through jarvis_upgrades_server.py (:8096).
+"""
+from __future__ import annotations
+
+import asyncio
 import json
 import os
 import time
@@ -15,6 +24,7 @@ except ImportError:
 HOST = "127.0.0.1"
 WS_PORT = 8765
 API_BASE = "http://127.0.0.1:8095"
+UPG_BASE = "http://127.0.0.1:8096"
 LLAMA_PROPS_URL = "http://127.0.0.1:8080/props"
 
 CLIENTS = set()
@@ -27,7 +37,7 @@ except Exception:
     pass
 
 
-def _http_json(method: str, url: str, payload: dict | None = None, timeout: float = 4.0) -> dict:
+def _http_json(method: str, url: str, payload: dict | None = None, timeout: float = 6.0) -> dict:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -35,10 +45,19 @@ def _http_json(method: str, url: str, payload: dict | None = None, timeout: floa
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _check_upgrades_online() -> bool:
+    try:
+        r = _http_json("GET", f"{UPG_BASE}/health", timeout=0.6)
+        return bool(r.get("ok"))
+    except Exception:
+        return False
+
+
 def _fetch_telemetry_sync() -> dict:
     try:
         data = _http_json("GET", f"{API_BASE}/hud/telemetry", timeout=6.0)
         data["bridge_online"] = True
+        data["upgrades_online"] = _check_upgrades_online()
         data["hand_online"] = bool(HAND_CLIENTS) or (time.time() - LAST_HAND_TS) < 3.0 or bool(data.get("hand_online"))
         return data
     except Exception as e:
@@ -65,6 +84,7 @@ def _fetch_telemetry_sync() -> dict:
             "procs": {},
             "counts": {},
             "bridge_online": True,
+            "upgrades_online": _check_upgrades_online(),
             "hand_online": bool(HAND_CLIENTS) or (time.time() - LAST_HAND_TS) < 3.0,
             "ts": time.time(),
         }
@@ -103,13 +123,13 @@ async def _handle_message(ws, msg: dict):
     if mtype == "gesture":
         LAST_HAND_TS = time.time()
         evt = {"type": "gesture"}
-        for k in ("dx", "dy", "zoomDelta", "swipe", "locked", "label"):
+        for k in ("dx", "dy", "zoomDelta", "explodeDelta", "swipe", "locked", "label"):
             if k in msg:
                 evt[k] = msg[k]
         await _broadcast(evt, exclude=ws)
         return
 
-    if mtype in ("open_pdfs", "open_chat", "set_panel", "voice_level"):
+    if mtype in ("open_pdfs", "open_chat", "set_panel", "voice_level", "spawn_3d", "open_briefing", "3d_cmd", "ring_light"):
         await _broadcast(msg, exclude=ws)
         return
 
@@ -130,17 +150,38 @@ async def _handle_message(ws, msg: dict):
 
     if mtype == "ask":
         messages = msg.get("messages") or [{"role": "user", "content": str(msg.get("text") or "")}]
+        prompt = str(msg.get("text") or (messages[-1].get("content") if messages else ""))
+        provider = str(msg.get("provider") or "auto").lower()
+
+        # Voice/chat shortcut: "make a 3d hologram of robo..." opens the Three.js 3D Lab
+        low = prompt.lower()
+        if any(k in low for k in ("3d hologram", "robotic arm", "robogum", "roboarm")):
+            model = "drone" if "drone" in low else ("reactor" if "reactor" in low else "roboarm")
+            await _broadcast({"type": "spawn_3d", "model": model})
+            await _broadcast({"type": "reply", "reply": f"Launching interactive 3D hologram: **{model}**.", "meta": "3D LAB", "force_panel": False})
+            return
+
         await _broadcast({"type": "status", "thinking": True})
         try:
+            # Prefer hybrid router (:8096) for auto/gemini/claude; fall back directly to :8095
+            if provider in ("gemini", "claude", "auto") and _check_upgrades_online():
+                res = await asyncio.to_thread(
+                    _http_json, "POST", f"{UPG_BASE}/hud/route",
+                    {"prompt": prompt, "provider": provider, "use_search": True, "messages": messages},
+                    180.0,
+                )
+                if res.get("ok"):
+                    meta = f"JARVIS // {str(res.get('provider', 'local')).upper()}"
+                    await _broadcast({"type": "reply", "reply": res.get("reply_with_citations") or res.get("reply", ""), "meta": meta, "force_panel": len(res.get("reply", "")) > 240})
+                    return
+
             res = await asyncio.to_thread(
-                _http_json,
-                "POST",
-                f"{API_BASE}/v1/chat/completions",
+                _http_json, "POST", f"{API_BASE}/v1/chat/completions",
                 {"model": "jarvis-local", "stream": False, "messages": messages},
                 180.0,
             )
             reply = ((res.get("choices") or [{}])[0].get("message") or {}).get("content") or "(No reply)"
-            await _broadcast({"type": "reply", "reply": reply, "meta": "JARVIS", "force_panel": False})
+            await _broadcast({"type": "reply", "reply": reply, "meta": "JARVIS // LOCAL", "force_panel": False})
         except Exception as e:
             await _broadcast({"type": "reply", "reply": f"Jarvis API error: {e}", "meta": "ERROR", "force_panel": False})
         finally:
@@ -154,9 +195,7 @@ async def _handle_message(ws, msg: dict):
         await _broadcast({"type": "status", "thinking": True})
         try:
             res = await asyncio.to_thread(
-                _http_json,
-                "POST",
-                f"{API_BASE}/hud/ask_pdf",
+                _http_json, "POST", f"{API_BASE}/hud/ask_pdf",
                 {"path": path, "prompt": prompt},
                 180.0,
             )
@@ -171,14 +210,28 @@ async def _handle_message(ws, msg: dict):
             await _broadcast({"type": "status", "thinking": False})
         return
 
+    if mtype == "audio_preset":
+        try:
+            res = await asyncio.to_thread(_http_json, "POST", f"{UPG_BASE}/hud/audio/preset", {"preset": msg.get("preset", "")}, 6.0)
+            await _safe_send(ws, {"type": "audio_result", "data": res})
+        except Exception as e:
+            await _safe_send(ws, {"type": "error", "error": f"Audio preset error: {e}"})
+        return
+
+    if mtype == "macro":
+        try:
+            res = await asyncio.to_thread(_http_json, "POST", f"{UPG_BASE}/hud/macro", {"macro": msg.get("macro", "")}, 15.0)
+            await _safe_send(ws, {"type": "macro_result", "data": res})
+        except Exception as e:
+            await _safe_send(ws, {"type": "error", "error": f"Macro error: {e}"})
+        return
+
 
 async def _handler(websocket, *args):
     CLIENTS.add(websocket)
     try:
-        # Push an immediate telemetry snapshot on connect
         data = await asyncio.to_thread(_fetch_telemetry_sync)
         await _safe_send(websocket, {"type": "telemetry", "data": data})
-
         async for raw in websocket:
             try:
                 msg = json.loads(raw)
@@ -206,8 +259,8 @@ async def _telemetry_loop():
 
 
 async def main():
-    print(f"[JarvisBridge] WebSocket bridge listening on ws://{HOST}:{WS_PORT}")
-    async with ws_serve(_handler, HOST, WS_PORT, max_size=4 * 1024 * 1024):
+    print(f"[JarvisBridge] WebSocket bridge listening on ws://{HOST}:{WS_PORT} (core :8095 | upgrades :8096)", flush=True)
+    async with ws_serve(_handler, HOST, WS_PORT, max_size=8 * 1024 * 1024):
         await _telemetry_loop()
 
 

@@ -1,4 +1,4 @@
-﻿import base64
+import base64
 import html
 import os
 import re
@@ -12,7 +12,7 @@ from googleapiclient.discovery import build
 
 BASE_DIR = os.path.dirname(__file__)
 CREDS_PATH = os.path.join(BASE_DIR, "credentials.json")
-TOKEN_PATH = os.path.join(BASE_DIR, "token.json")
+TOKEN_PATH = os.path.join(BASE_DIR, "gmail_token.json")
 
 SCOPES = [
     "https://www.googleapis.com/auth/gmail.modify",
@@ -173,3 +173,23 @@ if __name__ == "__main__":
         tag = "[UNREAD] " if m["is_unread"] else ""
         print(f"{i}. {tag}{m['sender_name']} <{m['sender_email']}> | {m['subject']}")
         print(f"   {m['snippet'][:110]}\n")
+def open_email(target: dict | str, account_index: int = 0) -> str:
+    """Open a Gmail message/thread (or search query) in the default browser."""
+    import urllib.parse, webbrowser
+
+    if isinstance(target, dict):
+        msg_id = target.get("threadId") or target.get("id") or ""
+        if msg_id:
+            url = f"https://mail.google.com/mail/u/{account_index}/#inbox/{msg_id}"
+        else:
+            q = target.get("subject") or target.get("from") or ""
+            url = f"https://mail.google.com/mail/u/{account_index}/#search/{urllib.parse.quote(q)}"
+    else:
+        t = str(target).strip()
+        if t and " " not in t and len(t) >= 12:
+            url = f"https://mail.google.com/mail/u/{account_index}/#inbox/{t}"
+        else:
+            url = f"https://mail.google.com/mail/u/{account_index}/#search/{urllib.parse.quote(t)}"
+
+    webbrowser.open(url)
+    return url

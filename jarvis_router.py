@@ -1,226 +1,300 @@
-import ctypes
-import json
-import re
-from typing import Callable
-import requests
+"""Phase 2 (#14): Grounded hybrid AI router (Local llama + Gemini + Claude).
 
-
-def get_active_window_title() -> str:
-    try:
-        user32 = ctypes.windll.user32
-        hwnd = user32.GetForegroundWindow()
-        if not hwnd:
-            return ""
-        length = user32.GetWindowTextLengthW(hwnd)
-        if length <= 0:
-            return ""
-        buf = ctypes.create_unicode_buffer(length + 1)
-        user32.GetWindowTextW(hwnd, buf, length + 1)
-        return (buf.value or "").strip()
-    except Exception:
-        return ""
-
-
-def get_clipboard_text(max_chars: int = 3500) -> str:
-    """Safely read Unicode text from the Windows clipboard via ctypes."""
-    CF_UNICODETEXT = 13
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
-    try:
-        if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
-            return ""
-        if not user32.OpenClipboard(None):
-            return ""
-        try:
-            handle = user32.GetClipboardData(CF_UNICODETEXT)
-            if not handle:
-                return ""
-            ptr = kernel32.GlobalLock(handle)
-            if not ptr:
-                return ""
-            try:
-                text = ctypes.wstring_at(ptr)
-                return (text or "").strip()[:max_chars]
-            finally:
-                kernel32.GlobalUnlock(handle)
-        finally:
-            user32.CloseClipboard()
-    except Exception:
-        return ""
-
-
-_DEICTIC_CLIPBOARD_RE = re.compile(
-    r"\b(explain|summarize|summarise|translate|rewrite|fix|debug|analyze|analyse|check|review|"
-    r"what\s+is|what\s+does|save|remember|note|reply\s+to|respond\s+to)\s+"
-    r"(this|that|it|these|the\s+copied\s+text|my\s+clipboard|what\s+i\s+copied)\b",
-    re.IGNORECASE,
-)
-
-
-def enrich_with_clipboard_context(text: str) -> tuple[str, bool]:
-    """If the user refers to 'this/that/clipboard' without pasting content, attach clipboard text."""
-    q = (text or "").strip()
-    if len(q) > 220 or not _DEICTIC_CLIPBOARD_RE.search(q):
-        return q, False
-
-    clip = get_clipboard_text(max_chars=3000)
-    if len(clip) < 4:
-        return q, False
-
-    win_title = get_active_window_title()
-    win_note = f" (active window: {win_title})" if win_title else ""
-    enriched = f"{q}\n\n[Clipboard Content{win_note}]:\n{clip}"
-    return enriched, True
-
-
-_PURE_CHAT_FAST_RE = re.compile(
-    r"^(hi|hello|hey|yo|sup|good\s+(morning|afternoon|evening|night)|thanks|thank\s+you|ok|okay|cool|nice|bye|who\s+are\s+you|how\s+are\s+you)\b[!.?]*$",
-    re.IGNORECASE,
-)
-
-VALID_INTENTS = {
-    "chat",
-    "whatsapp",
-    "inbox",
-    "email",
-    "calendar",
-    "memory",
-    "pc",
-    "pdf",
-    "vision",
-    "search",
-    "briefing",
-    "hologram",
-    "chain",
-}
-
-_ROUTER_SYSTEM_PROMPT = """You are Jarvis's semantic intent planner. Classify the user's natural request into the right local tool(s) and rewrite it into a clean action instruction.
-Return ONLY valid JSON with these keys:
-- "intent": one of "chat", "whatsapp", "inbox", "email", "calendar", "memory", "pc", "pdf", "vision", "search", "briefing", "hologram", "chain"
-- "rewritten_query": clear action phrasing for the chosen tool (preserve names, dates, numbers, and message content exactly)
-- "chain_steps": list of 2 objects [{"intent": "...", "query": "..."}] ONLY when the user asks to perform two connected actions in one sentence (e.g. find a file AND send it on WhatsApp/email, or recall a date AND add a calendar event); otherwise []
-- "confidence": float between 0.0 and 1.0
-
-Routing rules:
-- "whatsapp": messaging/pinging/texting/telling someone on WhatsApp (e.g. "ping mummy I reached", "let Rohit know I'll be late", "send the notes to dad")
-- "inbox": checking/reading/searching existing emails or asking if someone mailed/emailed (e.g. "did prof mail about the lab?", "any unread mails?", "what did Neo4j send?")
-- "email": composing/sending a new email or replying to an email
-- "calendar": scheduling events, reminders, meetings, or checking upcoming schedule/agenda
-- "memory": explicitly saving a personal fact/code/exam date OR asking about previously saved personal facts/notes/memories/graph
-- "pc": finding/opening/revealing local files/folders, launching/closing Windows apps, volume/brightness/system status
-- "pdf": reading, summarizing, or asking questions about a PDF document
-- "vision": looking at the current screen/display/window ("what's on my screen?", "read this error on screen")
-- "search": live web/internet info (weather, news, live scores, current prices, recent events)
-- "briefing": daily morning/day summary across calendar, emails, and reminders
-- "hologram": opening, showing, launching, or controlling the 3D Hologram HUD / gesture mode
-- "chat": general knowledge, explanations, coding, math, brainstorming, or normal conversation
+Uses verified Dec 2026 SDK APIs:
+- Local llama: OpenAI-compatible HTTP (`http://127.0.0.1:8080/v1/chat/completions` or via :8095)
+- Gemini (`google-genai>=3.2.0`): `client.interactions.create(model=..., input=..., tools=[{"type": "google_search"}])`
+- Claude (`anthropic>=2.0`, API version `2026-10-21`): `client.messages.create(...)`
+  (NOTE: temperature/top_p/top_k removed in Claude API 2026-10-21 — omitted cleanly!)
 """
+from __future__ import annotations
+
+import base64
+import json
+import mimetypes
+import re
+import urllib.request
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from jarvis_config import get_env
+
+CLOUD_WEB_KEYWORDS = (
+    "latest", "today", "news", "price", "current", "search the web",
+    "google search", "grounded", "deep research", "2026", "weather",
+    "who won", "stock", "release date", "changelog", "docs",
+)
+
+CLAUDE_HEAVY_KEYWORDS = (
+    "refactor", "video edit", "ffmpeg script", "edit plan", "architecture",
+    "debug this", "write a full", "review code", "complex derivation",
+)
 
 
-def plan_natural_intent(text: str, llm_url: str, chat_history: list[dict] | None = None) -> dict:
-    q = (text or "").strip()
-    if not q or _PURE_CHAT_FAST_RE.match(q):
-        return {"intent": "chat", "rewritten_query": q, "chain_steps": [], "confidence": 1.0}
+def classify_provider(prompt: str, requested: str = "auto", has_image: bool = False) -> Tuple[str, str]:
+    """Return (provider, reason): 'local' | 'gemini' | 'claude'."""
+    req = (requested or "auto").strip().lower()
+    if req in ("local", "gemini", "claude"):
+        return req, f"explicit:{req}"
 
-    recent = ""
-    if chat_history:
-        tail = chat_history[-2:]
-        recent = "\nRecent context:\n" + "\n".join(f"- {m['role']}: {m['content'][:160]}" for m in tail)
+    low = (prompt or "").strip().lower()
+    if low.startswith("@gemini"):
+        return "gemini", "prefix:@gemini"
+    if low.startswith("@claude"):
+        return "claude", "prefix:@claude"
+    if low.startswith("@local"):
+        return "local", "prefix:@local"
 
-    user_prompt = f"User request: {q}{recent}"
-    body = {
-        "model": "local",
-        "messages": [
-            {"role": "system", "content": _ROUTER_SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ],
-        "temperature": 0.0,
-        "max_tokens": 220,
-        "chat_template_kwargs": {"enable_thinking": False},
-    }
+    has_gemini_key = bool(get_env("GEMINI_API_KEY") or get_env("GOOGLE_API_KEY"))
+    has_claude_key = bool(get_env("ANTHROPIC_API_KEY"))
 
+    if has_image:
+        if has_gemini_key:
+            return "gemini", "image_input"
+        if has_claude_key:
+            return "claude", "image_input"
+        return "local", "image_no_cloud_key"
+
+    if has_gemini_key and any(k in low for k in CLOUD_WEB_KEYWORDS):
+        return "gemini", "grounded_web_research"
+
+    if has_claude_key and any(k in low for k in CLAUDE_HEAVY_KEYWORDS):
+        return "claude", "heavy_coding_or_edit_plan"
+
+    return "local", "default_private_local"
+
+
+def _strip_prefix(prompt: str) -> str:
+    return re.sub(r"^@(gemini|claude|local)\s+", "", prompt.strip(), flags=re.IGNORECASE)
+
+
+def _http_post_json(url: str, payload: dict, timeout: float = 120.0) -> dict:
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=data, headers={"Content-Type": "application/json"}, method="POST"
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _call_local(prompt: str, system: str = "", messages: Optional[List[dict]] = None) -> dict:
+    # OPENWEBUI_LOCAL_HOOK_V1: Prefer Open WebUI (:3000) for local queries; fallback to llama (:8080)
     try:
-        r = requests.post(f"{llm_url.rstrip('/')}/chat/completions", json=body, timeout=25)
-        if r.status_code != 200:
-            return {"intent": "chat", "rewritten_query": q, "chain_steps": [], "confidence": 0.0}
-        raw = (r.json()["choices"][0]["message"].get("content") or "").strip()
-        s, e = raw.find("{"), raw.rfind("}") + 1
-        if s < 0 or e <= s:
-            return {"intent": "chat", "rewritten_query": q, "chain_steps": [], "confidence": 0.0}
-        data = json.loads(raw[s:e])
-        intent = str(data.get("intent") or "chat").strip().lower()
-        if intent not in VALID_INTENTS:
-            intent = "chat"
-        rewritten = str(data.get("rewritten_query") or q).strip() or q
-        conf = float(data.get("confidence", 0.75))
-        steps = data.get("chain_steps") if isinstance(data.get("chain_steps"), list) else []
-        clean_steps = []
-        for st in steps[:2]:
-            if isinstance(st, dict):
-                st_intent = str(st.get("intent") or "").strip().lower()
-                st_query = str(st.get("query") or "").strip()
-                if st_intent in (VALID_INTENTS - {"chain"}) and st_query:
-                    clean_steps.append({"intent": st_intent, "query": st_query})
-        if intent == "chain" and len(clean_steps) < 2:
-            intent = clean_steps[0]["intent"] if clean_steps else "chat"
+        import jarvis_openwebui as _j_owui
+        if _j_owui.is_online():
+            _ow = _j_owui.ask_openwebui(messages=messages)
+            if _ow.get('ok') and _ow.get('answer'):
+                return {
+                    'ok': True,
+                    'provider': _ow.get('provider', 'openwebui'),
+                    'model': _ow.get('model', ''),
+                    'answer': _ow['answer'],
+                    'reply': _ow['answer'],
+                    'text': _ow['answer'],
+                    'sources': [],
+                }
+    except Exception:
+        pass
+    api_base = get_env("JARVIS_API_BASE", "http://127.0.0.1:8095").rstrip("/")
+    llama_base = get_env("LLAMA_API_BASE", "http://127.0.0.1:8080").rstrip("/")
+    msg_list = list(messages or [])
+    if not msg_list:
+        if system:
+            msg_list.append({"role": "system", "content": system})
+        msg_list.append({"role": "user", "content": prompt})
+
+    last_err = None
+    for endpoint, model_name in (
+        (f"{api_base}/v1/chat/completions", "jarvis-local"),
+        (f"{llama_base}/v1/chat/completions", "local"),
+    ):
+        try:
+            res = _http_post_json(
+                endpoint,
+                {"model": model_name, "stream": False, "messages": msg_list},
+                timeout=180.0,
+            )
+            text = ((res.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            return {"ok": True, "provider": "local", "model": model_name, "reply": text, "citations": []}
+        except Exception as e:
+            last_err = e
+    return {"ok": False, "provider": "local", "error": f"Local Jarvis/llama unreachable: {last_err}"}
+
+
+def _extract_gemini_citations(interaction) -> List[dict]:
+    citations: List[dict] = []
+    seen = set()
+    for step in getattr(interaction, "steps", None) or []:
+        if getattr(step, "type", None) != "model_output":
+            continue
+        for block in getattr(step, "content", None) or []:
+            for ann in getattr(block, "annotations", None) or []:
+                url = getattr(ann, "url", None) or (ann.get("url") if isinstance(ann, dict) else None)
+                title = getattr(ann, "title", None) or (ann.get("title") if isinstance(ann, dict) else "")
+                if url and url not in seen:
+                    seen.add(url)
+                    citations.append({"title": title or url, "url": url})
+    return citations
+
+
+def _call_gemini(
+    prompt: str,
+    system: str = "",
+    use_search: bool = True,
+    image_bytes: Optional[bytes] = None,
+    image_mime: str = "image/png",
+) -> dict:
+    api_key = get_env("GEMINI_API_KEY") or get_env("GOOGLE_API_KEY")
+    if not api_key:
+        return {"ok": False, "provider": "gemini", "error": "Set GEMINI_API_KEY in .env first."}
+
+    model = get_env("GEMINI_MODEL", "gemini-helium")
+    try:
+        from google import genai
+        client = genai.Client(api_key=api_key)
+
+        if image_bytes:
+            b64 = base64.b64encode(image_bytes).decode("utf-8")
+            inp = [
+                {"type": "text", "text": prompt or "Analyze this image carefully."},
+                {"type": "image", "data": b64, "mime_type": image_mime},
+            ]
+        else:
+            inp = prompt
+
+        kwargs = {"model": model, "input": inp}
+        if system:
+            kwargs["system_instruction"] = system
+        if use_search:
+            kwargs["tools"] = [{"type": "google_search"}]
+
+        interaction = client.interactions.create(**kwargs)
+        reply = getattr(interaction, "output_text", None) or ""
+        citations = _extract_gemini_citations(interaction)
         return {
-            "intent": intent,
-            "rewritten_query": rewritten,
-            "chain_steps": clean_steps,
-            "confidence": conf,
+            "ok": True,
+            "provider": "gemini",
+            "model": model,
+            "grounded": bool(use_search),
+            "reply": reply,
+            "citations": citations,
         }
+    except ImportError:
+        return {"ok": False, "provider": "gemini", "error": 'Missing SDK. Run: pip install -U "google-genai>=3.2.0"'}
     except Exception as e:
-        print(f"[BrainRouter] Planner fallback to chat ({e})")
-        return {"intent": "chat", "rewritten_query": q, "chain_steps": [], "confidence": 0.0}
+        return {"ok": False, "provider": "gemini", "error": str(e)}
 
 
-def dispatch_single_intent(
-    intent: str,
-    query: str,
-    raw_text: str,
-    handlers: dict[str, Callable[[str], str]],
-) -> str:
-    if intent == "whatsapp":
-        return handlers["whatsapp"](query)
-    if intent == "inbox":
-        return handlers["inbox"](query)
-    if intent == "email":
-        return handlers["email"](query)
-    if intent == "calendar":
-        return handlers["calendar"](query)
-    if intent == "memory":
-        return handlers["memory"](query)
-    if intent == "pc":
-        return handlers["pc"](query)
-    if intent == "pdf":
-        return handlers["pdf"](query)
-    if intent == "vision":
-        return handlers["vision"](query)
-    if intent == "search":
-        return handlers["search"](query)
-    if intent == "briefing":
-        return handlers["briefing"](query)
-    if intent == "hologram":
-        return handlers["hologram"](query)
-    return handlers["chat"](raw_text)
+def _call_claude(
+    prompt: str,
+    system: str = "",
+    image_bytes: Optional[bytes] = None,
+    image_mime: str = "image/png",
+) -> dict:
+    api_key = get_env("ANTHROPIC_API_KEY")
+    if not api_key:
+        return {"ok": False, "provider": "claude", "error": "Set ANTHROPIC_API_KEY in .env first."}
+
+    model = get_env("CLAUDE_MODEL", "claude-sonnet-5-6")
+    try:
+        from anthropic import Anthropic
+        client = Anthropic(api_key=api_key)
+
+        if image_bytes:
+            b64 = base64.b64encode(image_bytes).decode("utf-8")
+            content = [
+                {"type": "image", "source": {"type": "base64", "media_type": image_mime, "data": b64}},
+                {"type": "text", "text": prompt or "Analyze this image carefully."},
+            ]
+        else:
+            content = prompt
+
+        # IMPORTANT: No temperature/top_p/top_k (removed in Claude API 2026-10-21 / anthropic v2+)
+        kwargs = {
+            "model": model,
+            "max_tokens": 4096,
+            "messages": [{"role": "user", "content": content}],
+        }
+        if system:
+            kwargs["system"] = system
+
+        msg = client.messages.create(**kwargs)
+        parts = [b.text for b in getattr(msg, "content", []) if getattr(b, "type", "") == "text"]
+        return {
+            "ok": True,
+            "provider": "claude",
+            "model": model,
+            "reply": "\n".join(parts).strip(),
+            "citations": [],
+        }
+    except ImportError:
+        return {"ok": False, "provider": "claude", "error": "Missing SDK. Run: pip install -U anthropic"}
+    except Exception as e:
+        return {"ok": False, "provider": "claude", "error": str(e)}
 
 
-def execute_chained_steps(
-    steps: list[dict],
-    raw_text: str,
-    handlers: dict[str, Callable[[str], str]],
-) -> str:
-    outputs: list[str] = []
-    prev_out = ""
-    for idx, step in enumerate(steps[:2], start=1):
-        st_intent = step["intent"]
-        st_query = step["query"]
-        if idx == 2 and prev_out and st_intent in {"calendar", "email", "whatsapp", "memory"}:
-            # Pass compact step-1 context when step 2 uses recalled/found info
-            if st_intent != "whatsapp":
-                st_query = f"{st_query}\n[Context from step 1]: {prev_out[:500]}"
-        print(f"[BrainRouter] chain step {idx}/{len(steps)} -> {st_intent}: {st_query!r}")
-        res = dispatch_single_intent(st_intent, st_query, raw_text, handlers)
-        prev_out = res or ""
-        outputs.append(f"**Step {idx} ({st_intent.upper()}):**\n{res}")
-    return "\n\n---\n\n".join(outputs)
+def route_query(
+    prompt: str,
+    provider: str = "auto",
+    system: str = "",
+    use_search: bool = True,
+    image_path: Optional[str] = None,
+    image_bytes: Optional[bytes] = None,
+    image_mime: Optional[str] = None,
+    messages: Optional[List[dict]] = None,
+    fallback_local: bool = True,
+) -> dict:
+    """Route a text or image prompt to Local llama, Gemini (Search Grounded), or Claude."""
+    # JARVIS_CMD_ROUTER_V1: Execute direct desktop commands before LLM routing
+    try:
+        import jarvis_commands as _j_cmd
+        _cr = _j_cmd.try_execute(str(prompt or ''), provider=str(provider or 'auto'))
+        if _cr.get('handled'):
+            return _cr
+    except Exception:
+        pass
+    clean_prompt = _strip_prefix(prompt or "")
+
+    if image_path and not image_bytes:
+        p = Path(image_path)
+        if p.exists():
+            image_bytes = p.read_bytes()
+            image_mime = image_mime or (mimetypes.guess_type(str(p))[0] or "image/png")
+
+    chosen, reason = classify_provider(prompt or "", requested=provider, has_image=bool(image_bytes))
+    sys_msg = system or "You are Jarvis, a concise, analytical desktop AI assistant."
+
+    if chosen == "gemini":
+        res = _call_gemini(clean_prompt, system=sys_msg, use_search=use_search,
+                           image_bytes=image_bytes, image_mime=image_mime or "image/png")
+    elif chosen == "claude":
+        res = _call_claude(clean_prompt, system=sys_msg,
+                           image_bytes=image_bytes, image_mime=image_mime or "image/png")
+    else:
+        res = _call_local(clean_prompt, system=sys_msg, messages=messages)
+
+    if not res.get("ok") and chosen != "local" and fallback_local and not image_bytes:
+        fb = _call_local(clean_prompt, system=sys_msg, messages=messages)
+        if fb.get("ok"):
+            fb["note"] = f"Fell back from {chosen} ({res.get('error')})"
+            fb["route_reason"] = reason
+            return fb
+
+    res["route_reason"] = reason
+    if res.get("citations"):
+        c_lines = "\n".join(f"- [{c['title']}]({c['url']})" for c in res["citations"][:8])
+        res["reply_with_citations"] = f"{res.get('reply', '').rstrip()}\n\n**Sources:**\n{c_lines}"
+    else:
+        res["reply_with_citations"] = res.get("reply", "")
+    return res
+# === JARVIS_ROUTER_COMPAT_V1: Legacy imports kept for jarvis_brain.py ===
+def enrich_with_clipboard_context(text: str, *args, **kwargs) -> str:
+    return text
+
+def plan_natural_intent(text: str, *args, **kwargs):
+    return None
+
+def dispatch_single_intent(*args, **kwargs):
+    return None
+
+def execute_chained_steps(*args, **kwargs):
+    return None

@@ -1,0 +1,574 @@
+"""Natural Command Router for Jarvis Hologram Ask Bar.
+
+Supports:
+- WhatsApp media & live screenshots: videos, PDFs, images, documents, and live screen capture
+- WhatsApp text messages (auto-send or draft)
+- WhatsApp voice & video calls
+- Master & per-app volume, workspace macros, 3D Lab, daily briefing, OBS recording, brightness/ring light
+
+Non-command AI questions and explicit @gemini / @claude / @local overrides return {"handled": False}.
+"""
+from __future__ import annotations
+
+import re
+import time
+from typing import Any, Dict, Optional
+
+_LAST_EXEC: Dict[str, Any] = {"key": "", "ts": 0.0, "result": None}
+
+_EXT_TO_KIND = {
+    ".pdf": "pdf",
+    ".mp4": "video", ".mkv": "video", ".mov": "video", ".avi": "video", ".webm": "video",
+    ".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image", ".gif": "image",
+    ".docx": "document", ".doc": "document", ".pptx": "document", ".xlsx": "document", ".txt": "document", ".zip": "document",
+}
+
+
+def _strip_wake_prefix(text: str) -> str:
+    t = (text or "").strip()
+    t = re.sub(r"^(?:hey\s+jarvis|ok\s+jarvis|okay\s+jarvis|jarvis|please|can\s+you|could\s+you|bro)\b[\s,:-]*", "", t, flags=re.I)
+    t = re.sub(r"^(?:please|just)\b[\s,:-]*", "", t, flags=re.I)
+    return t.strip()
+
+
+def _clean_contact(raw: str) -> str:
+    c = (raw or "").strip().strip("\"'.,!?")
+    c = re.sub(r"\b(?:on\s+whatsapp|via\s+whatsapp|in\s+whatsapp|whatsapp)\b", "", c, flags=re.I).strip()
+    c = re.sub(r"^(?:to|my)\s+", "", c, flags=re.I).strip()
+    return c.strip("\"'.,!? ")
+
+
+def _clean_msg(raw: str) -> str:
+    m = (raw or "").strip()
+    m = re.sub(r"^(?:that|saying|say|with\s+caption|caption|:|-)\s+", "", m, flags=re.I).strip()
+    if len(m) >= 2 and ((m[0] == '"' and m[-1] == '"') or (m[0] == "'" and m[-1] == "'")):
+        m = m[1:-1].strip()
+    return m
+
+
+def _is_question_not_command(low: str) -> bool:
+    if re.match(r"^(?:how\s+(?:do|to|can)|what\s+(?:is|are|does)|why\s+(?:is|does|do)|explain|write\s+(?:a\s+)?(?:code|script|program)|compare|define)\b", low):
+        if re.search(r"\b(calendar|schedule|classes|briefing|emails?|inbox|events?)\b", low):
+            return False
+        return True
+    return False
+
+
+def _extract_caption(text: str) -> tuple[str, str]:
+    """Split optional trailing 'saying ...' / 'with caption ...' from a media command."""
+    m = re.search(r"\s+(?:saying|with\s+caption|caption)\s+(.+)$", text, flags=re.I)
+    if m:
+        return text[:m.start()].strip(), _clean_msg(m.group(1))
+    return text, ""
+
+
+def parse_whatsapp_media(text: str) -> Optional[Dict[str, Any]]:
+    """Parse WhatsApp video / PDF / image / document / live screenshot commands."""
+    t = _strip_wake_prefix(text)
+    low = t.lower()
+
+    auto_send = not bool(re.search(r"\b(?:draft|don'?t\s+send|do\s+not\s+send|preview)\b", low))
+    t_work = re.sub(r"^(?:draft\s+(?:a\s+)?)", "", t, flags=re.I).strip()
+    t_work, caption = _extract_caption(t_work)
+    low_w = t_work.lower()
+
+    # 0. Staged ("+ PICK FILE") File:
+    # "send this to mummy on whatsapp", "send this to mummy", "send it to rahul",
+    # "send this file to mummy", "share this with mummy on whatsapp", "send the selected file to mummy"
+    m_staged = re.match(
+        r"^(?:send|share|forward|whatsapp)\s+(?:the\s+|my\s+)?(this|it|that|this\s+(?:file|pdf|video|clip|image|photo|pic|picture|document|doc|attachment|one)|that\s+(?:file|pdf|video|image|photo|document|doc)|(?:selected|picked|chosen|attached|uploaded)\s+(?:file|pdf|video|image|photo|document|doc|one))\s+(?:to|with)\s+(.+?)(?:\s+(?:on|via|in)\s+whatsapp)?[.!?]*$",
+        t_work, flags=re.I,
+    )
+    if m_staged:
+        contact = _clean_contact(m_staged.group(2))
+        if contact:
+            return {
+                "contact": contact,
+                "use_staged": True,
+                "take_screenshot": False,
+                "file_query": "",
+                "media_kind": "any",
+                "caption": caption,
+                "auto_send": auto_send,
+            }
+
+    # Also catch incomplete "send this" / "send this on whatsapp"
+    if re.fullmatch(
+        r"(?:send|share)\s+(?:the\s+|my\s+)?(?:this|it|this\s+file|selected\s+file|picked\s+file)(?:\s+(?:on|via|in)\s+whatsapp)?[.!?]*",
+        low_w,
+    ):
+        return {"incomplete": True, "sample": t_work, "use_staged": True}
+
+    # A. Live Screenshot: "take a screenshot and send to mummy", "send screenshot to mummy", "send my screen to rahul"
+    m_scr = re.match(
+        r"^(?:take\s+(?:a\s+)?screenshot\s+(?:and\s+)?(?:send|share)(?:\s+it)?\s+to|screenshot\s+(?:and\s+)?(?:send|share)(?:\s+it)?\s+to|(?:send|share)\s+(?:a\s+|my\s+)?(?:live\s+)?(?:screenshot|screen\s*shot|screen)\s+to)\s+(.+?)(?:\s+(?:on|via|in)\s+whatsapp)?[.!?]*$",
+        t_work, flags=re.I,
+    )
+    if m_scr:
+        contact = _clean_contact(m_scr.group(1))
+        if contact:
+            return {
+                "contact": contact,
+                "take_screenshot": True,
+                "file_query": "",
+                "media_kind": "screenshot",
+                "caption": caption,
+                "auto_send": auto_send,
+            }
+
+    # B. Explicit local file path or filename with extension:
+    # "send notes.pdf to mummy", "send C:\Users\HP\Downloads\clip.mp4 to rahul on whatsapp"
+    m_ext = re.match(
+        r"^(?:send|share|whatsapp)\s+(?:the\s+|my\s+|file\s+|pdf\s+|video\s+|image\s+)?(.+?\.(?:pdf|mp4|mkv|mov|avi|webm|png|jpg|jpeg|webp|gif|docx|doc|pptx|xlsx|txt|csv|zip))\s+to\s+(.+?)(?:\s+(?:on|via|in)\s+whatsapp)?[.!?]*$",
+        t_work, flags=re.I,
+    )
+    if m_ext:
+        fpath = m_ext.group(1).strip().strip("\"'")
+        contact = _clean_contact(m_ext.group(2))
+        ext = "." + fpath.rsplit(".", 1)[-1].lower()
+        if contact:
+            return {
+                "contact": contact,
+                "take_screenshot": False,
+                "file_query": fpath,
+                "media_kind": _EXT_TO_KIND.get(ext, "any"),
+                "caption": caption,
+                "auto_send": auto_send,
+            }
+
+    # C. Typed media commands (latest OR named):
+    # "send latest video to mummy", "send last pdf to rahul", "send latest screenshot to mummy",
+    # "send pdf fourier to mummy", "send video valorant clip to rahul", "send this file to mummy"
+    m_typed = re.match(
+        r"^(?:send|share|whatsapp)\s+(?:the\s+|my\s+|a\s+|an\s+)?(.+?)\s+to\s+(.+?)(?:\s+(?:on|via|in)\s+whatsapp)?[.!?]*$",
+        t_work, flags=re.I,
+    )
+    if m_typed:
+        subj = m_typed.group(1).strip()
+        subj_low = subj.lower()
+        contact = _clean_contact(m_typed.group(2))
+
+        media_kw = re.search(
+            r"\b(latest\s+screenshot|last\s+screenshot|recent\s+screenshot|pdf|video|clip|recording|image|photo|picture|pic|document|doc|file|attachment)\b",
+            subj_low,
+        )
+        if media_kw and contact:
+            kw = media_kw.group(1)
+            if "screenshot" in kw:
+                kind = "screenshot"
+            elif kw == "pdf":
+                kind = "pdf"
+            elif kw in ("video", "clip", "recording"):
+                kind = "video"
+            elif kw in ("image", "photo", "picture", "pic"):
+                kind = "image"
+            elif kw in ("document", "doc"):
+                kind = "document"
+            else:
+                kind = "any"
+
+            return {
+                "contact": contact,
+                "take_screenshot": False,
+                "file_query": subj,
+                "media_kind": kind,
+                "caption": caption,
+                "auto_send": auto_send,
+            }
+
+    # D. Incomplete screenshot/media request ("take a screenshot and send on whatsapp" / "send latest pdf")
+    if re.match(r"^(?:take\s+(?:a\s+)?screenshot\s+and\s+send|send\s+(?:a\s+|my\s+)?(?:screenshot|latest\s+(?:pdf|video|image|screenshot|file)))(?:\s+on\s+whatsapp)?[.!?]*$", low_w):
+        return {"incomplete": True, "sample": t_work}
+
+    return None
+
+
+def parse_whatsapp_message(text: str) -> Optional[Dict[str, Any]]:
+    """Parse natural WhatsApp text messaging commands into {contact, message, auto_send}."""
+    t = _strip_wake_prefix(text)
+    low = t.lower()
+
+    auto_send = not bool(re.search(r"\b(?:draft|don'?t\s+send|do\s+not\s+send|preview)\b", low))
+    t_work = re.sub(r"^(?:draft\s+(?:a\s+)?)", "", t, flags=re.I).strip()
+
+    m = re.match(
+        r"^(?:send|drop)\s+(?:a\s+)?(?:whatsapp\s+)?(?:message|msg|text)\s+to\s+(.+?)\s+(?:saying|that|:|-)\s+(.+)$",
+        t_work, flags=re.I,
+    )
+    if m:
+        contact = _clean_contact(m.group(1))
+        msg = _clean_msg(m.group(2))
+        if contact and msg:
+            return {"contact": contact, "message": msg, "auto_send": auto_send}
+
+    m = re.match(
+        r"^send\s+(.+?)\s+to\s+([a-zA-Z0-9_+.\-\s]{1,42}?)(?:\s+(?:on|via|in)\s+whatsapp)?[.!?]*$",
+        t_work, flags=re.I,
+    )
+    if m:
+        raw_msg = m.group(1).strip()
+        raw_contact = m.group(2).strip()
+        if not re.fullmatch(r"(?:a\s+)?(?:whatsapp\s+)?(?:message|msg|text)", raw_msg, flags=re.I):
+            contact = _clean_contact(raw_contact)
+            msg = _clean_msg(raw_msg)
+            msg = re.sub(r"\s+(?:on|via|in)\s+whatsapp$", "", msg, flags=re.I).strip()
+            if contact and msg:
+                return {"contact": contact, "message": msg, "auto_send": auto_send}
+
+    m = re.match(
+        r"^(?:whatsapp|message|msg|text|dm|tell)\s+(?:to\s+)?([a-zA-Z0-9_+.\-]+(?:\s+[a-zA-Z0-9_+.\-]+)?)(?:\s+(?:on|via|in)\s+whatsapp)?(?:\s*[:,-]\s*|\s+(?:saying|that)\s+|\s+)(.+)$",
+        t_work, flags=re.I,
+    )
+    if m:
+        verb_is_tell = low.startswith("tell ")
+        has_wa_hint = "whatsapp" in low
+        if not verb_is_tell or has_wa_hint:
+            raw_c = m.group(1).strip()
+            raw_m = m.group(2).strip()
+            parts = raw_c.split()
+            if len(parts) == 2 and parts[1].lower() in (
+                "hi", "hey", "hello", "hii", "yo", "ok", "okay", "yes", "no", "i", "i'm", "im", "i'll", "ill",
+                "we", "please", "pls", "bro", "good", "call", "come", "coming", "reached", "home", "where",
+                "when", "what", "are", "you", "happy", "sorry", "thanks", "thank", "on", "via", "that", "saying",
+            ):
+                raw_c = parts[0]
+                raw_m = parts[1] + " " + raw_m
+            raw_m = re.sub(r"^(?:on|via|in)\s+whatsapp\s*", "", raw_m, flags=re.I).strip()
+            contact = _clean_contact(raw_c)
+            msg = _clean_msg(raw_m)
+            if contact and contact.lower() not in ("me", "us", "everyone", "someone", "anyone") and msg:
+                return {"contact": contact, "message": msg, "auto_send": auto_send}
+
+    m_inc = re.match(
+        r"^(?:send\s+(?:a\s+)?(?:whatsapp\s+)?(?:message|msg|text)|send\s+(.{1,40})\s+on\s+whatsapp|send\s+(hi|hello|hey))$",
+        t_work, flags=re.I,
+    )
+    if m_inc:
+        sample = (m_inc.group(1) or m_inc.group(2) or "hi").strip()
+        return {"incomplete": True, "sample_message": sample}
+
+    return None
+
+
+def parse_whatsapp_call(text: str) -> Optional[Dict[str, Any]]:
+    t = _strip_wake_prefix(text)
+    low = t.lower()
+    if "ring light" in low or "brightness" in low:
+        return None
+    m = re.match(
+        r"^(?:whatsapp\s+)?(?:make\s+a\s+|start\s+a\s+|place\s+a\s+|do\s+a\s+|put\s+a\s+)?(?:(?:call|dial)\s+)?(video|voice|audio)?\s*(?:call|dial)(?:\s+(?:to|with))?\s+(.+?)(?:\s+(?:on|via|in)\s+whatsapp)?[.!?]*$",
+        t, flags=re.I,
+    )
+    if not m:
+        return None
+    mode_word = (m.group(1) or "").strip().lower()
+    raw_contact = m.group(2).strip()
+    video = (mode_word == "video")
+    if re.search(r"^(?:video\s+(?:call\s+)?(?:to\s+|with\s+)?)", raw_contact, flags=re.I):
+        video = True
+        raw_contact = re.sub(r"^(?:video\s+(?:call\s+)?(?:to\s+|with\s+)?)", "", raw_contact, flags=re.I).strip()
+    elif re.search(r"\b(?:on\s+video|video\s+call|video)$", raw_contact, flags=re.I):
+        video = True
+        raw_contact = re.sub(r"\s*(?:on\s+video|video\s+call|video)$", "", raw_contact, flags=re.I).strip()
+    elif re.search(r"^(?:voice|audio)\s+(?:call\s+)?(?:to\s+|with\s+)?", raw_contact, flags=re.I):
+        raw_contact = re.sub(r"^(?:voice|audio)\s+(?:call\s+)?(?:to\s+|with\s+)?", "", raw_contact, flags=re.I).strip()
+
+    contact = _clean_contact(raw_contact)
+    if not contact or contact.lower() in ("me", "it", "this", "that", "back", "a function", "an api", "the api"):
+        return None
+    if len(contact.split()) > 4:
+        return None
+    return {"contact": contact, "video": video}
+
+def _reply(ok: bool, text: str, action: str, data: Optional[dict] = None, ui_action: Optional[dict] = None) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "handled": True,
+        "ok": ok,
+        "provider": "jarvis-command",
+        "action": action,
+        "answer": text,
+        "reply": text,
+        "text": text,
+        "sources": [],
+    }
+    if data is not None:
+        out["data"] = data
+    if ui_action is not None:
+        out["ui_action"] = ui_action
+    return out
+
+
+def try_execute(prompt: str, provider: str = "auto") -> Dict[str, Any]:
+    raw = (prompt or "").strip()
+    if not raw:
+        return {"handled": False}
+
+    prov = (provider or "auto").strip().lower()
+    if prov in ("gemini", "claude", "anthropic", "openwebui", "local_only"):
+        return {"handled": False}
+    if re.match(r"^@(?:gemini|claude|local|ai|ask|search)\b", raw, flags=re.I):
+        return {"handled": False}
+
+    t = _strip_wake_prefix(raw)
+    low = t.lower()
+    if _is_question_not_command(low):
+        return {"handled": False}
+
+    now = time.time()
+    if _LAST_EXEC["key"] == low and (now - _LAST_EXEC["ts"]) < 1.5 and _LAST_EXEC["result"]:
+        return _LAST_EXEC["result"]
+
+    res: Optional[Dict[str, Any]] = None
+
+    # 1. WhatsApp Media / PDF / Video / Screenshot (checked BEFORE plain text!)
+    wa_media = parse_whatsapp_media(t)
+    if wa_media is not None:
+        if wa_media.get("incomplete"):
+            if wa_media.get("use_staged"):
+                return _reply(
+                    True,
+                    'Who should I send the selected file to? Say or type: "send this to mummy on whatsapp"',
+                    "whatsapp_media_need_contact",
+                )
+            return _reply(
+                True,
+                'Who should I send that to on WhatsApp? Try: "send screenshot to mummy" or "send latest pdf to rahul"',
+                "whatsapp_media_need_contact",
+            )
+        try:
+            import jarvis_whatsapp_call
+            r = jarvis_whatsapp_call.send_media(
+                contact_query=wa_media["contact"],
+                file_query=wa_media["file_query"],
+                media_kind=wa_media["media_kind"],
+                caption=wa_media["caption"],
+                take_screenshot=wa_media["take_screenshot"],
+                use_staged=bool(wa_media.get("use_staged", False)),
+                auto_send=wa_media["auto_send"],
+                dry_run=False,
+            )
+            if r.get("ok"):
+                sel = r.get("selected") or {}
+                cname = sel.get("name") or wa_media["contact"]
+                fname = r.get("file_name") or "file"
+                smb = r.get("size_mb", 0)
+                if r.get("sent"):
+                    msg_out = f"Sent {fname} ({smb} MB) to {cname} on WhatsApp."
+                else:
+                    msg_out = r.get("note") or f"Attached {fname} for {cname} in WhatsApp."
+                res = _reply(True, msg_out, "whatsapp_send_media", data=r)
+            else:
+                res = _reply(False, f"WhatsApp file send failed: {r.get('error', 'Unknown error')}", "whatsapp_send_media", data=r)
+        except Exception as e:
+            res = _reply(False, f"WhatsApp media error: {e}", "whatsapp_send_media")
+
+    # 2. WhatsApp Text Message
+    if res is None:
+        wa_msg = parse_whatsapp_message(t)
+        if wa_msg is not None:
+            if wa_msg.get("incomplete"):
+                sample = wa_msg.get("sample_message", "hi")
+                return _reply(
+                    True,
+                    f'Who should I send "{sample}" to on WhatsApp? Try: send {sample} to mummy',
+                    "whatsapp_send_need_contact",
+                )
+            try:
+                import jarvis_whatsapp_call
+                r = jarvis_whatsapp_call.send_message(
+                    contact_query=wa_msg["contact"],
+                    message=wa_msg["message"],
+                    auto_send=wa_msg["auto_send"],
+                    dry_run=False,
+                )
+                if r.get("ok"):
+                    sel = r.get("selected") or {}
+                    cname = sel.get("name") or wa_msg["contact"]
+                    cphone = sel.get("phone") or ""
+                    if r.get("sent"):
+                        msg_out = f'Sent WhatsApp message to {cname} (+{cphone}): "{wa_msg["message"]}"'
+                    else:
+                        msg_out = f'Opened WhatsApp chat for {cname} (+{cphone}) with "{wa_msg["message"]}" pre-filled. {r.get("note", "")}'.strip()
+                    res = _reply(True, msg_out, "whatsapp_send", data=r)
+                else:
+                    res = _reply(False, f"WhatsApp message failed: {r.get('error', 'Unknown error')}", "whatsapp_send", data=r)
+            except Exception as e:
+                res = _reply(False, f"WhatsApp message error: {e}", "whatsapp_send")
+
+    # 3. WhatsApp Call
+    if res is None:
+        wa_call = parse_whatsapp_call(t)
+        if wa_call is not None:
+            try:
+                import jarvis_whatsapp_call
+                r = jarvis_whatsapp_call.place_call(
+                    contact_query=wa_call["contact"],
+                    video=wa_call["video"],
+                    dry_run=False,
+                )
+                sel = r.get("selected") or {}
+                cname = sel.get("name") or wa_call["contact"]
+                cphone = sel.get("phone") or ""
+                kind = "video call" if wa_call["video"] else "voice call"
+                if r.get("ok"):
+                    res = _reply(True, f"Starting WhatsApp {kind} with {cname} (+{cphone})...", "whatsapp_call", data=r)
+                else:
+                    res = _reply(False, f"WhatsApp {kind} issue ({cname}): {r.get('error', 'Failed')}", "whatsapp_call", data=r)
+            except Exception as e:
+                res = _reply(False, f"WhatsApp call error: {e}", "whatsapp_call")
+
+    # 4. Audio Volume (Master or Per-App)
+    if res is None:
+        m_mute = re.fullmatch(r"(mute|unmute)(?:\s+(?:audio|sound|volume|master|pc))?", low)
+        m_vol = re.match(
+            r"^(?:set\s+)?(?:([a-zA-Z0-9._\-\s]{2,24}?)\s+)?(?:volume|vol|audio)\s+(?:to\s+)?(\d{1,3})\s*%?$",
+            low,
+        )
+        if m_mute:
+            try:
+                import jarvis_audio
+                val = 0 if m_mute.group(1) == "mute" else 45
+                r = jarvis_audio.set_master_volume(val)
+                res = _reply(bool(r.get("ok", True)), f"Master volume set to {val}%.", "audio_volume", data=r)
+            except Exception as e:
+                res = _reply(False, f"Audio error: {e}", "audio_volume")
+        elif m_vol:
+            target = (m_vol.group(1) or "master").strip()
+            level = max(0, min(100, int(m_vol.group(2))))
+            try:
+                import jarvis_audio
+                if target in ("master", "system", "pc", "main", "general", "overall", ""):
+                    r = jarvis_audio.set_master_volume(level)
+                    res = _reply(bool(r.get("ok", True)), f"Master volume set to {level}%.", "audio_volume", data=r)
+                else:
+                    r = jarvis_audio.set_app_volume(target, level)
+                    if r.get("ok"):
+                        res = _reply(True, f"Set {target} volume to {level}%.", "audio_volume", data=r)
+                    else:
+                        res = _reply(False, f"Could not set {target} volume: {r.get('error', 'App session not active')}", "audio_volume", data=r)
+            except Exception as e:
+                res = _reply(False, f"Audio control error: {e}", "audio_volume")
+
+    # 5. Workspace Macros & Audio Presets
+    if res is None:
+        m_mode = re.match(
+            r"^(?:activate|start|enable|switch\s+to|run|launch|open)?\s*(gaming|valorant|valo|study|focus|coding|work|normal|default|night|chill)\s+mode$",
+            low,
+        )
+        if m_mode:
+            mode_word = m_mode.group(1)
+            macro_map = {
+                "gaming": "gaming_mode", "valorant": "gaming_mode", "valo": "gaming_mode",
+                "study": "study_mode", "focus": "study_mode", "coding": "study_mode", "work": "study_mode",
+                "normal": "normal_mode", "default": "normal_mode",
+            }
+            macro_name = macro_map.get(mode_word, f"{mode_word}_mode")
+            try:
+                import jarvis_macros
+                r = jarvis_macros.run_macro(macro_name, dry_run=False)
+                if r.get("ok"):
+                    res = _reply(True, f"Activated {macro_name.replace('_', ' ').title()}.", "macro", data=r)
+                else:
+                    import jarvis_audio
+                    pr = jarvis_audio.apply_preset(mode_word)
+                    if pr.get("ok"):
+                        res = _reply(True, f"Applied {mode_word} audio preset.", "audio_preset", data=pr)
+                    else:
+                        res = _reply(False, f"Mode '{mode_word}' failed: {r.get('error')}", "macro", data=r)
+            except Exception as e:
+                res = _reply(False, f"Macro error: {e}", "macro")
+
+    # 6. 3D Hologram Lab
+    if res is None:
+        m_3d = re.search(
+            r"\b(?:open|launch|show|start|build|make|create)\b.*\b(3d\s*lab|hologram\s*lab|3d\s*hologram|robotic\s*arm|robo\s*arm|roboarm|3d\s*drone|arc\s*reactor|3d\s*sandbox)\b",
+            low,
+        )
+        if m_3d:
+            what = m_3d.group(1)
+            model = "drone" if "drone" in what else ("reactor" if "reactor" in what else ("sandbox" if "sandbox" in what else "roboarm"))
+            res = _reply(
+                True,
+                f"Opening 3D Hologram Workbench ({model.upper()}).",
+                "open_3d",
+                ui_action={"type": "spawn_3d", "model": model},
+            )
+
+    # 7. Daily Briefing
+    if res is None:
+        if re.search(r"\b(?:daily\s+briefing|show\s+(?:my\s+)?briefing|open\s+briefing|my\s+classes\s+today|what(?:'s|\s+is|\s+are)\s+(?:on\s+)?my\s+(?:calendar|schedule|classes)|check\s+(?:my\s+)?(?:calendar|emails?|gmail|inbox)|unread\s+emails?)\b", low):
+            try:
+                import jarvis_briefing
+                b = jarvis_briefing.get_briefing(force=True)
+                evs = b.get("events") or []
+                mails = b.get("emails") or []
+                lines = [f"Briefing ({b.get('date', 'Today')}):"]
+                if evs:
+                    lines.append(f"Calendar ({len(evs)}):")
+                    for ev in evs[:6]:
+                        lines.append(f"  - {ev.get('time', '')} {ev.get('title', '')}")
+                else:
+                    lines.append("Calendar: No events scheduled today.")
+                if mails:
+                    lines.append(f"Unread Gmail ({len(mails)}):")
+                    for em in mails[:4]:
+                        lines.append(f"  - {em.get('subject', '(No subject)')} ({em.get('from', '')})")
+                else:
+                    lines.append("Unread Gmail: Inbox clear.")
+                res = _reply(True, "\n".join(lines), "briefing", data=b, ui_action={"type": "open_briefing"})
+            except Exception as e:
+                res = _reply(False, f"Briefing error: {e}", "briefing")
+
+    # 8. OBS Recording
+    if res is None:
+        if re.search(r"\b(start|begin)\s+(?:obs\s+)?recording\b", low):
+            try:
+                import jarvis_recorder
+                r = jarvis_recorder.start_recording()
+                res = _reply(bool(r.get("ok")), "Started OBS recording." if r.get("ok") else f"OBS error: {r.get('error')}", "obs_start", data=r)
+            except Exception as e:
+                res = _reply(False, f"OBS start error: {e}", "obs_start")
+        elif re.search(r"\b(stop|end)\s+(?:obs\s+)?recording\b", low):
+            try:
+                import jarvis_recorder
+                r = jarvis_recorder.stop_recording()
+                res = _reply(bool(r.get("ok")), "Stopped OBS recording." if r.get("ok") else f"OBS error: {r.get('error')}", "obs_stop", data=r)
+            except Exception as e:
+                res = _reply(False, f"OBS stop error: {e}", "obs_stop")
+        elif re.search(r"\b(save\s+replay|save\s+clip|clip\s+that)\b", low):
+            try:
+                import jarvis_recorder
+                r = jarvis_recorder.save_replay()
+                res = _reply(bool(r.get("ok")), "Saved OBS replay clip." if r.get("ok") else f"OBS replay error: {r.get('error')}", "obs_replay", data=r)
+            except Exception as e:
+                res = _reply(False, f"OBS replay error: {e}", "obs_replay")
+
+    # 9. Screen Brightness / Ring Light
+    if res is None:
+        m_br = re.match(r"^(?:set\s+)?(?:screen\s+)?brightness\s+(?:to\s+)?(\d{1,3})\s*%?$", low)
+        m_rl = re.match(r"^(?:turn\s+)?ring\s*light\s+(on|off)$|^(enable|disable|toggle)\s+ring\s*light$", low)
+        if m_br:
+            lvl = max(10, min(100, int(m_br.group(1))))
+            try:
+                import jarvis_brightness
+                r = jarvis_brightness.set_brightness(lvl)
+                res = _reply(bool(r.get("ok", True)), f"Screen brightness set to {lvl}%.", "brightness", data=r)
+            except Exception as e:
+                res = _reply(False, f"Brightness error: {e}", "brightness")
+        elif m_rl:
+            action_word = (m_rl.group(1) or m_rl.group(2) or "toggle").lower()
+            enable = action_word in ("on", "enable")
+            res = _reply(
+                True,
+                f"Ring light {'ON' if enable else ('OFF' if action_word in ('off', 'disable') else 'toggled')}.",
+                "ring_light",
+                ui_action={"type": "ring_light", "mode": action_word},
+            )
+
+    if res is not None:
+        _LAST_EXEC["key"] = low
+        _LAST_EXEC["ts"] = now
+        _LAST_EXEC["result"] = res
+        return res
+
+    return {"handled": False}
