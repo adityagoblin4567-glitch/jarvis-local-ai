@@ -1,6 +1,5 @@
-﻿import datetime
+import datetime
 import json
-import jarvis_security
 import math
 import os
 import sqlite3
@@ -9,21 +8,31 @@ import threading
 import time
 import urllib.request
 from collections import deque
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import psutil
 
+import jarvis_security
+from jarvis_config import get_env
+from jarvis_utils import extract_pdf_text, get_logger, parse_content_length
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HUD_HTML_PATH = os.path.join(BASE_DIR, "hud", "jarvis_hud.html")
 LLAMA_PROPS_URL = "http://127.0.0.1:8080/props"
+MAX_HUD_BODY_BYTES = 1 * 1024 * 1024
+_log = get_logger("JarvisHUDAPI")
 
 SEMANTIC_DB = os.path.join(BASE_DIR, "semantic_memory.db")
 MEMORY_DB = os.path.join(BASE_DIR, "jarvis_memory.db")
 FILE_INDEX_DB = os.path.join(BASE_DIR, "file_index.db")
-WEBUI_DB = os.path.join(os.path.expanduser("~"), ".open-webui", "webui.db")
+_WEBUI_DATA_DIR = get_env("DATA_DIR", os.path.join(os.path.expanduser("~"), ".open-webui"))
+WEBUI_DB = os.path.join(_WEBUI_DATA_DIR, "webui.db")
 
 SAFE_OPEN_EXTS = {".pdf", ".txt", ".md", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp3", ".wav",
                   ".mp4", ".mkv", ".docx", ".xlsx", ".pptx", ".csv"}
+_BLOCKED_SEGMENTS = {".ssh", ".gnupg", ".aws", ".azure", ".kube", "appdata", "config"}
+_BLOCKED_NAMES = {".env", "credentials.json", "gmail_token.json", "calendar_token.json", "youtube_token.json", "api_token.txt"}
 
 _lock = threading.Lock()
 _telemetry_cache = {"ts": 0.0, "data": None}
@@ -85,17 +94,31 @@ def _fmt_size(n: int) -> str:
     return ""
 
 
+def _is_sensitive_path(real_path: str) -> bool:
+    p = Path(real_path)
+    name_low = p.name.lower()
+    if name_low in _BLOCKED_NAMES or name_low.startswith(".env.") or name_low.endswith((".key", ".pem")):
+        return True
+    parts_low = {part.lower() for part in p.parts}
+    if parts_low & _BLOCKED_SEGMENTS:
+        return True
+    return False
+
+
 def _is_path_allowed(norm_path: str) -> bool:
-    home = os.path.abspath(os.path.expanduser("~")).lower()
-    real = os.path.realpath(norm_path).lower()
-    if real == home or real.startswith(home.rstrip(os.sep) + os.sep):
+    real = os.path.realpath(norm_path)
+    if _is_sensitive_path(real):
+        return False
+    real_low = real.lower()
+    home = os.path.realpath(os.path.expanduser("~")).lower()
+    if real_low == home or real_low.startswith(home.rstrip(os.sep) + os.sep):
         return True
     con = _ro_connect(FILE_INDEX_DB)
     if con is not None:
         try:
             hit = con.execute(
                 "SELECT 1 FROM files WHERE lower(full_path) = ? LIMIT 1",
-                (norm_path.lower(),),
+                (real_low,),
             ).fetchone()
             return hit is not None
         finally:
@@ -200,13 +223,15 @@ def _get_module_counts() -> dict:
 
 def _check_neo4j_online() -> bool:
     now = time.time()
-    if (now - _neo_cache["ts"]) < 15.0:
-        return _neo_cache["online"]
+    with _lock:
+        if (now - _neo_cache["ts"]) < 15.0:
+            return _neo_cache["online"]
     import socket
     online = False
     try:
+        from jarvis_config import load_env
         import jarvis_graph
-        uri = jarvis_graph._load_env().get("NEO4J_URI", "bolt://127.0.0.1:7687")
+        uri = load_env().get("NEO4J_URI", "bolt://127.0.0.1:7687")
         u = urlparse(uri)
         host = u.hostname or "127.0.0.1"
         port = u.port or 7687
@@ -215,8 +240,9 @@ def _check_neo4j_online() -> bool:
         online = bool(jarvis_graph.is_graph_available())
     except Exception:
         online = False
-    _neo_cache["ts"] = now
-    _neo_cache["online"] = online
+    with _lock:
+        _neo_cache["ts"] = now
+        _neo_cache["online"] = online
     return online
 
 
@@ -489,63 +515,7 @@ def list_module_items(module: str, query: str = "", limit: int = 60) -> dict:
 
 
 def _extract_pdf_text(pdf_path: str, max_chars: int = 28000) -> str:
-    # Try pypdf -> fitz (PyMuPDF) -> pdfplumber cleanly
-    try:
-        from pypdf import PdfReader
-        reader = PdfReader(pdf_path)
-        parts = []
-        total = 0
-        for i, page in enumerate(reader.pages):
-            txt = (page.extract_text() or "").strip()
-            if txt:
-                chunk = f"[Page {i + 1}]\n{txt}"
-                parts.append(chunk)
-                total += len(chunk)
-                if total >= max_chars:
-                    break
-        if parts:
-            return "\n\n".join(parts)[:max_chars]
-    except Exception:
-        pass
-
-    try:
-        import fitz
-        doc = fitz.open(pdf_path)
-        parts = []
-        total = 0
-        for i, page in enumerate(doc):
-            txt = (page.get_text("text") or "").strip()
-            if txt:
-                chunk = f"[Page {i + 1}]\n{txt}"
-                parts.append(chunk)
-                total += len(chunk)
-                if total >= max_chars:
-                    break
-        doc.close()
-        if parts:
-            return "\n\n".join(parts)[:max_chars]
-    except Exception:
-        pass
-
-    try:
-        import pdfplumber
-        parts = []
-        total = 0
-        with pdfplumber.open(pdf_path) as pdf:
-            for i, page in enumerate(pdf.pages):
-                txt = (page.extract_text() or "").strip()
-                if txt:
-                    chunk = f"[Page {i + 1}]\n{txt}"
-                    parts.append(chunk)
-                    total += len(chunk)
-                    if total >= max_chars:
-                        break
-        if parts:
-            return "\n\n".join(parts)[:max_chars]
-    except Exception:
-        pass
-
-    return ""
+    return extract_pdf_text(pdf_path, max_chars=max_chars, page_labels=True)
 
 
 def ask_about_pdf(path_str: str, prompt: str, brain_lock=None) -> dict:
@@ -673,8 +643,9 @@ def get_graph_payload(topic: str = "", limit: int = 60) -> dict:
     try:
         import jarvis_graph
         if not jarvis_graph.is_graph_available():
-            _neo_cache["ts"] = now
-            _neo_cache["online"] = False
+            with _lock:
+                _neo_cache["ts"] = now
+                _neo_cache["online"] = False
             return {"online": False, "nodes": [], "edges": [], "node_count": 0, "edge_count": 0, "topic": topic}
 
         links = jarvis_graph.list_graph_links(topic=topic, limit=limit)
@@ -687,10 +658,10 @@ def get_graph_payload(topic: str = "", limit: int = 60) -> dict:
             "edge_count": len(edges),
             "topic": topic,
         }
-        _neo_cache["ts"] = now
-        _neo_cache["online"] = True
-        if not topic:
-            with _lock:
+        with _lock:
+            _neo_cache["ts"] = now
+            _neo_cache["online"] = True
+            if not topic:
                 _graph_cache["ts"] = now
                 _graph_cache["data"] = payload
         return payload
@@ -739,11 +710,10 @@ def handle_get(handler, path: str) -> None:
     qs = parse_qs(urlparse(handler.path).query)
     if path == "/hud":
         html_bytes = get_hud_html()
-        if html_bytes is not None:
-            html_bytes = jarvis_security.inject_token(html_bytes)
         if html_bytes is None:
             handler._send_json(404, {"error": "hud/jarvis_hud.html not found"})
             return
+        html_bytes = jarvis_security.inject_token(html_bytes)
         handler.send_response(200)
         handler._send_cors_headers()
         handler.send_header("Content-Type", "text/html; charset=utf-8")
@@ -797,7 +767,11 @@ def handle_get(handler, path: str) -> None:
 
 
 def handle_post(handler, path: str, brain_lock=None) -> None:
-    length = int(handler.headers.get("Content-Length", 0))
+    try:
+        length = parse_content_length(handler.headers, MAX_HUD_BODY_BYTES)
+    except ValueError as e:
+        handler._send_json(413 if "exceeds" in str(e).lower() else 400, {"ok": False, "error": str(e)})
+        return
     raw_body = handler.rfile.read(length) if length > 0 else b"{}"
     try:
         payload = json.loads(raw_body.decode("utf-8"))

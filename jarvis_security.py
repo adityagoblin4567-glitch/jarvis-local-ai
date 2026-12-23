@@ -2,13 +2,21 @@
 from __future__ import annotations
 
 import hmac
+import json
 import secrets
 from urllib.parse import parse_qs, urlparse
 
-from jarvis_config import CONFIG_DIR, get_env
+from jarvis_config import CONFIG_DIR, get_env, get_int
 
 TOKEN_FILE = CONFIG_DIR / "api_token.txt"
-ALLOWED_ORIGINS = [f"http://{h}:{p}" for h in ("127.0.0.1", "localhost") for p in (8095, 8096)]
+API_PORT = get_int("JARVIS_API_PORT", 8095)
+UPGRADES_PORT = get_int("UPGRADES_PORT", 8096)
+WS_PORT = get_int("JARVIS_WS_PORT", 8765)
+ALLOWED_ORIGINS = [
+    f"http://{h}:{p}"
+    for h in ("127.0.0.1", "localhost")
+    for p in dict.fromkeys((API_PORT, UPGRADES_PORT))
+]
 PUBLIC_PATHS = {"/", "/health", "/hud", "/hud/3d"}  # GET only, no private data
 
 
@@ -64,13 +72,24 @@ def send_cors(handler) -> None:
 
 def inject_token(html: bytes) -> bytes:
     """Make our own HUD pages send the token. Other websites cannot read this page."""
-    js = """<script>(()=>{const T=%r;
-const ours=u=>{const x=new URL(u,location.href);return ['127.0.0.1','localhost'].includes(x.hostname)&&['8095','8096','8765'].includes(x.port)};
-const add=u=>{const x=new URL(u,location.href);x.searchParams.set('token',T);return x.href};
-const f=window.fetch;window.fetch=(u,o={})=>{if(typeof u==='string'||u instanceof URL){if(ours(u)){const h=new Headers(o.headers||{});h.set('Authorization','Bearer '+T);o={...o,headers:h}}}return f(u,o)};
-const W=window.WebSocket;window.WebSocket=class extends W{constructor(u,p){super(ours(u)?add(u):u,p)}};
-const b=navigator.sendBeacon.bind(navigator);navigator.sendBeacon=(u,d)=>b(ours(u)?add(u):u,d);
-})();</script>""" % get_token()
+    tok_js = json.dumps(get_token()).replace("</", "<\\/")
+    ports_js = json.dumps([str(API_PORT), str(UPGRADES_PORT), str(WS_PORT)])
+    js = (
+        f"<script>(()=>{{const T={tok_js};const P={ports_js};"
+        "const ours=u=>{const x=new URL(u,location.href);"
+        "return ['127.0.0.1','localhost'].includes(x.hostname)&&P.includes(x.port)};"
+        "const add=u=>{const x=new URL(u,location.href);x.searchParams.set('token',T);return x.href};"
+        "const f=window.fetch;window.fetch=(u,o={})=>{"
+        "const url=u instanceof Request?u.url:u;"
+        "if(typeof url==='string'||url instanceof URL){if(ours(url)){"
+        "const h=new Headers((u instanceof Request?u.headers:undefined)||o.headers||{});"
+        "h.set('Authorization','Bearer '+T);"
+        "if(u instanceof Request){u=new Request(u,{headers:h})}else{o={...o,headers:h}}}}"
+        "return f(u,o)};"
+        "const W=window.WebSocket;window.WebSocket=class extends W{constructor(u,p){super(ours(u)?add(u):u,p)}};"
+        "const b=navigator.sendBeacon.bind(navigator);navigator.sendBeacon=(u,d)=>b(ours(u)?add(u):u,d);"
+        "})();</script>"
+    )
     text = html.decode("utf-8-sig")
     i = text.lower().find("<head>")
     i = i + 6 if i >= 0 else 0

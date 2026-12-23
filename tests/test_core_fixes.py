@@ -1,0 +1,251 @@
+"""Cross-platform unit tests covering security, utilities, routing, memory, and bug fixes."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+import types
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+if "psutil" not in sys.modules:
+    try:
+        import psutil  # noqa: F401
+    except ImportError:
+        fake_psutil = types.ModuleType("psutil")
+        fake_psutil.cpu_percent = lambda interval=None: 0.0
+        fake_psutil.virtual_memory = lambda: SimpleNamespace(total=8 * 1024**3, available=4 * 1024**3, percent=50.0)
+        fake_psutil.process_iter = lambda attrs=None: []
+        fake_psutil.NoSuchProcess = type("NoSuchProcess", (Exception,), {})
+        fake_psutil.AccessDenied = type("AccessDenied", (Exception,), {})
+        sys.modules["psutil"] = fake_psutil
+
+if "requests" not in sys.modules:
+    try:
+        import requests  # noqa: F401
+    except ImportError:
+        fake_requests = types.ModuleType("requests")
+        fake_requests.post = lambda *a, **kw: None
+        sys.modules["requests"] = fake_requests
+
+import jarvis_audio
+import jarvis_commands
+import jarvis_hud_api
+import jarvis_inbox
+import jarvis_memory
+import jarvis_recorder
+import jarvis_router
+import jarvis_security
+import jarvis_utils
+import jarvis_youtube
+
+
+def test_extract_json_object_handles_fences_and_trailing_braces():
+    raw = 'Sure! ```json\n{"action": "list", "count": 2}\n``` Hope that helps {note}.'
+    assert jarvis_utils.extract_json_object(raw) == {"action": "list", "count": 2}
+    assert jarvis_utils.extract_json_object("no json here") is None
+    assert jarvis_utils.extract_json_object("") is None
+    assert jarvis_utils.extract_json_object("leading text {bad json} then {\"ok\": true}") == {"ok": True}
+
+
+def test_redact_secrets_strips_query_and_telegram_tokens():
+    s = "GET /hud/telemetry?token=abc123XYZ and https://api.telegram.org/bot99999:AAABBB_ccc/sendMessage"
+    red = jarvis_utils.redact_secrets(s)
+    assert "abc123XYZ" not in red
+    assert "99999:AAABBB_ccc" not in red
+    assert "[REDACTED]" in red
+
+
+def test_parse_content_length_bounds():
+    assert jarvis_utils.parse_content_length({}, 100) == 0
+    assert jarvis_utils.parse_content_length({"Content-Length": "42"}, 100) == 42
+    with pytest.raises(ValueError, match="Invalid"):
+        jarvis_utils.parse_content_length({"Content-Length": "nope"}, 100)
+    with pytest.raises(ValueError, match="Negative"):
+        jarvis_utils.parse_content_length({"Content-Length": "-5"}, 100)
+    with pytest.raises(ValueError, match="exceeds"):
+        jarvis_utils.parse_content_length({"Content-Length": "101"}, 100)
+
+
+def test_is_path_within_blocks_traversal_and_symlinks(tmp_path: Path):
+    root = tmp_path / "uploads"
+    root.mkdir()
+    inside = root / "file.txt"
+    inside.write_text("ok", encoding="utf-8")
+    outside = tmp_path / "secret.txt"
+    outside.write_text("nope", encoding="utf-8")
+
+    assert jarvis_utils.is_path_within(inside, [root])
+    assert not jarvis_utils.is_path_within(outside, [root])
+    assert not jarvis_utils.is_path_within(root / ".." / "secret.txt", [root])
+
+
+def test_prune_old_files_only_removes_expired(tmp_path: Path):
+    old_file = tmp_path / "old.bin"
+    new_file = tmp_path / "new.bin"
+    old_file.write_bytes(b"1")
+    new_file.write_bytes(b"2")
+    old_ts = time.time() - (20 * 86400)
+    os.utime(old_file, (old_ts, old_ts))
+
+    deleted = jarvis_utils.prune_old_files(tmp_path, max_age_days=14.0)
+    assert deleted == 1
+    assert not old_file.exists()
+    assert new_file.exists()
+
+
+def test_inject_token_escapes_script_breakout(monkeypatch):
+    monkeypatch.setenv("JARVIS_TOKEN", 'tok"</script><script>alert(1)</script>')
+    html = b"<html><head><title>HUD</title></head><body></body></html>"
+    out = jarvis_security.inject_token(html).decode("utf-8")
+    assert "</script><script>alert(1)" not in out
+    assert "<\\/script>" in out
+
+
+def test_hud_api_blocks_sensitive_home_paths(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    env_file = tmp_path / ".env"
+    env_file.write_text("SECRET=1", encoding="utf-8")
+    ssh_dir = tmp_path / ".ssh"
+    ssh_dir.mkdir()
+    key_file = ssh_dir / "id_rsa"
+    key_file.write_text("private", encoding="utf-8")
+    safe_pdf = tmp_path / "notes.pdf"
+    safe_pdf.write_bytes(b"%PDF")
+
+    assert not jarvis_hud_api._is_path_allowed(str(env_file))
+    assert not jarvis_hud_api._is_path_allowed(str(key_file))
+    assert jarvis_hud_api._is_path_allowed(str(safe_pdf))
+
+
+def test_commands_whatsapp_safety_and_no_email_hijack(monkeypatch):
+    monkeypatch.setenv("JARVIS_AUTO_SEND_WHATSAPP", "false")
+    assert jarvis_commands.parse_whatsapp_message("send this email to John") is None
+    assert jarvis_commands.parse_whatsapp_message("send a calendar invite to Sarah") is None
+    assert jarvis_commands.parse_whatsapp_call("call back Rahul") is None
+    assert jarvis_commands.parse_whatsapp_call("call Mom") is None
+
+    parsed = jarvis_commands.parse_whatsapp_message("message Rahul saying don't send that file yet")
+    assert parsed is not None
+    assert parsed["auto_send"] is False
+
+    monkeypatch.setenv("JARVIS_AUTO_SEND_WHATSAPP", "true")
+    parsed_body = jarvis_commands.parse_whatsapp_message("message Rahul saying don't send that file yet")
+    assert parsed_body is not None
+    assert parsed_body["auto_send"] is True
+
+    draft_prefix = jarvis_commands.parse_whatsapp_message("draft message to Rahul saying hello")
+    assert draft_prefix is not None
+    assert draft_prefix["auto_send"] is False
+
+    assert jarvis_commands._fmt_phone("+919876543210") == "+919876543210"
+    assert jarvis_commands._fmt_phone("919876543210") == "+919876543210"
+
+
+def test_audio_set_app_volume_rejects_tiny_query():
+    res = jarvis_audio.set_app_volume("a", 50)
+    assert res["ok"] is False
+
+
+def test_recorder_rejects_negative_start_time():
+    with pytest.raises(ValueError, match="start_sec"):
+        jarvis_recorder.build_ffmpeg_trim_cmd("video.mp4", -1.0, 5.0)
+
+
+def test_router_keeps_generic_technical_prompts_local(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy")
+    assert jarvis_router.classify_provider("explain electrical current in a diode")[0] == "local"
+    assert jarvis_router.classify_provider("help me write docs for my PCB")[0] == "local"
+    assert jarvis_router.classify_provider("summarize my notes from today")[0] == "local"
+    assert jarvis_router.classify_provider("latest news on RISC-V")[0] == "gemini"
+    assert jarvis_router.classify_provider("review code for my parser")[0] == "claude"
+
+
+def test_inbox_open_email_uses_snake_case_thread_id(monkeypatch):
+    opened = []
+    monkeypatch.setattr(jarvis_inbox.webbrowser, "open", lambda u: opened.append(u))
+    url = jarvis_inbox.open_email({"id": "msg123", "thread_id": "thr999"})
+    assert url.endswith("#inbox/thr999")
+    assert opened == [url]
+
+
+def test_memory_db_lifecycle_and_lexical_recall(tmp_path: Path, monkeypatch):
+    db_file = tmp_path / "semantic_test.db"
+    monkeypatch.setattr(jarvis_memory, "MEMORY_DB", str(db_file))
+    monkeypatch.setattr(jarvis_memory, "_EMBED_BACKEND", "lexical")
+    jarvis_memory._INIT_DONE_PATHS.discard(str(db_file))
+
+    saved = jarvis_memory.add_memory("Microprocessor Lab viva is on 16 December", category="academic", tags="viva, 8086")
+    assert saved["status"] == "saved"
+    hits = jarvis_memory.search_memories("Microprocessor viva", top_k=3, min_score=0.2)
+    assert len(hits) == 1
+    assert "16 December" in hits[0]["content"]
+
+    jarvis_memory.save_chat_turn("hi", "hello")
+    assert len(jarvis_memory.load_recent_chat_history()) == 2
+    assert jarvis_memory.clear_chat_history() == 2
+    assert jarvis_memory.delete_memory(saved["id"])["id"] == saved["id"]
+
+
+def test_youtube_fingerprint_includes_size_and_tail(tmp_path: Path):
+    a = tmp_path / "a.bin"
+    b = tmp_path / "b.bin"
+    a.write_bytes(b"HEADER" + b"0" * 1024 + b"TAIL_A")
+    b.write_bytes(b"HEADER" + b"0" * 1024 + b"TAIL_B")
+    assert jarvis_youtube._file_sha256(a, sample_bytes=6) != jarvis_youtube._file_sha256(b, sample_bytes=6)
+
+
+def test_youtube_approve_blocks_without_flag():
+    res = jarvis_youtube.approve_and_upload("deadbeef", approved=False)
+    assert res["ok"] is False
+    assert "approved=True" in res["error"]
+
+
+def test_upgrades_server_cors_allows_authorization():
+    headers_sent = []
+    fake_handler = SimpleNamespace(
+        headers={"Origin": "http://127.0.0.1:8095"},
+        send_header=lambda k, v: headers_sent.append((k, v)),
+        send_response=lambda s: None,
+        end_headers=lambda: None,
+        wfile=SimpleNamespace(write=lambda b: None),
+    )
+    import jarvis_upgrades_server
+    jarvis_upgrades_server.UpgradesHandler._send_json(fake_handler, {"ok": True})
+    allow_headers = dict(headers_sent).get("Access-Control-Allow-Headers", "")
+    assert "Authorization" in allow_headers
+
+
+def test_hud_html_has_no_markdown_url_or_duplicate_ws():
+    hud_text = (Path(__file__).resolve().parent.parent / "hud" / "jarvis_hud.html").read_text(encoding="utf-8")
+    assert "[http://127.0.0.1:3000](http://127.0.0.1:3000)" not in hud_text
+    assert hud_text.count("new WebSocket('ws://127.0.0.1:8765')") == 1
+
+
+def test_no_python_files_have_utf8_bom():
+    root = Path(__file__).resolve().parent.parent
+    bad = [p.name for p in root.glob("*.py") if p.read_bytes().startswith(b"\xef\xbb\xbf")]
+    assert bad == []
+
+
+def test_chat_clear_regex_matches_exact_phrase():
+    brain_src = (Path(__file__).resolve().parent.parent / "jarvis_brain.py").read_text(encoding="utf-8")
+    assert "session\\s+history)$" in brain_src
+    assert "session\\s+history) " not in brain_src
+
+
+def test_security_token_roundtrip(tmp_path: Path, monkeypatch):
+    tok_file = tmp_path / "api_token.txt"
+    monkeypatch.setattr(jarvis_security, "TOKEN_FILE", tok_file)
+    monkeypatch.delenv("JARVIS_TOKEN", raising=False)
+    tok = jarvis_security.get_token()
+    assert len(tok) >= 20
+    assert jarvis_security.token_ok(tok)
+    assert not jarvis_security.token_ok(tok + "x")
+    # Ensure atomic reuse returns same token
+    assert jarvis_security.get_token() == tok
+    assert json.loads(json.dumps(jarvis_security.auth_headers()))["Authorization"] == f"Bearer {tok}"

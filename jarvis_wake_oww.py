@@ -37,14 +37,8 @@ def _acquire_single_instance_mutex():
 
 
 def _valorant_running() -> bool:
-    try:
-        import psutil
-        for p in psutil.process_iter(["name"]):
-            if (p.info.get("name") or "").lower() == "valorant-win64-shipping.exe":
-                return True
-    except Exception:
-        pass
-    return False
+    from jarvis_utils import is_game_running
+    return is_game_running()
 
 
 def _log(line: str):

@@ -1,8 +1,23 @@
-﻿requests
-transformers
-torch
-google-api-python-client
-google-auth-httplib2
-google-auth-oauthlib
-ddgs
-neo4j
+# Core HTTP, routing, search & memory
+requests>=2.31
+psutil>=5.9
+websockets>=13.0
+numpy>=1.26
+fastembed>=0.3
+ddgs>=6.0
+neo4j>=5.0
+Pillow>=10.0
+
+# Google APIs (Gmail, Calendar, YouTube)
+google-api-python-client>=2.100
+google-auth-httplib2>=0.2
+google-auth-oauthlib>=1.2
+
+# PDF extraction fallbacks (pypdf recommended; pymupdf/pdfplumber optional)
+pypdf>=4.0
+
+# Optional local/cloud ML & Phase 1-4 extras (see pyproject.toml for extras):
+#   torch, transformers, anthropic, google-genai, pymupdf, pdfplumber,
+#   obsws-python, openwakeword, sounddevice, onnxruntime, pystray
+# Windows-only automation:
+#   pycaw, comtypes, pywinauto, pywin32

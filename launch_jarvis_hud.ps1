@@ -6,9 +6,16 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$jarvisDir = "C:\Users\HP\jarvis"
+$jarvisDir = $PSScriptRoot
 $logsDir   = Join-Path $jarvisDir "logs"
-$py        = "C:\Users\HP\jev\frida-env\Scripts\python.exe"
+$py        = if ($env:JARVIS_PYTHON) {
+    $env:JARVIS_PYTHON
+} elseif (Test-Path (Join-Path $jarvisDir ".venv\Scripts\python.exe")) {
+    Join-Path $jarvisDir ".venv\Scripts\python.exe"
+} else {
+    $cmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($cmd) { $cmd.Source } else { "python" }
+}
 $healthApi = "http://127.0.0.1:8095/health"
 $healthUpg = "http://127.0.0.1:8096/health"
 $tsFile    = Join-Path $logsDir "last_hud_launch.txt"

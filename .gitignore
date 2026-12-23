@@ -1,17 +1,28 @@
-﻿# Google OAuth credentials & tokens (NEVER commit)
+# Google OAuth credentials & tokens (NEVER commit)
 credentials.json
 token.json
 calendar_token.json
+gmail_token.json
+youtube_token.json
 *token*.json
 *secret*.json
+client_secret*.json
+credentials*.json
 .env
+.env.*
+!.env.example
+*.key
+*.pem
+config/api_token.txt
 
 # Personal SQLite memory & contact files
 *.db
-*.sqlite
-*.sqlite3
+*.db-wal
+*.db-shm
+*.sqlite*
 contacts*.json
 contacts*.csv
+config/contact_aliases.json
 
 # Python & environment artifacts
 __pycache__/
@@ -20,40 +31,23 @@ __pycache__/
 .venv/
 venv/
 frida-env/
+.pytest_cache/
+.ruff_cache/
+
+# OS, logs, local models, uploads & backups
 .DS_Store
 Thumbs.db
 logs/
-*.exe
-start_llama.ps1
-*.pyc
-models/
-*.gguf
-*.db-wal
-*.db-shm
-*.sqlite*
-*.bak
-disabled_startup/
-.env.*
-*.key
-*.pem
-client_secret*.json
-credentials*.json
-token*.json
-*.onnx
-*.task
 uploads/
 clips/
-config/contact_aliases.json
-logs/*.json
-youtube_token.json
-calendar_token.json
-gmail_token.json
-client_secret*.json
-*.mp4
-*.mkv
+models/
+*.gguf
 *.onnx
 *.task
-
-config/api_token.txt
-
+*.mp4
+*.mkv
+*.exe
+*.bak
+start_llama.ps1
+disabled_startup/
 backup_pre_security/

@@ -1,6 +1,7 @@
 # Phase 2 (#6): Register Windows Task Scheduler job to open Daily Briefing on logon
 $taskName = "JarvisDailyBriefing"
-$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\Users\HP\jarvis\launch_jarvis_hud.ps1" -Mode Maximized -Briefing'
+$hudScript = Join-Path $PSScriptRoot "launch_jarvis_hud.ps1"
+$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$hudScript`" -Mode Maximized -Briefing"
 $triggerLogon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
 

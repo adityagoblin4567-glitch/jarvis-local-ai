@@ -1,4 +1,3 @@
-import jarvis_security
 import json
 import os
 import sys
@@ -8,16 +7,20 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from urllib.parse import parse_qs, urlparse
 import jarvis_brain
 import jarvis_hud_api
 import jarvis_pdf
+import jarvis_security
+from jarvis_config import get_env, get_int
+from jarvis_utils import get_logger, parse_content_length, redact_secrets
 
-HOST = "127.0.0.1"
-PORT = 8095
+HOST = get_env("JARVIS_API_HOST", "127.0.0.1")
+PORT = get_int("JARVIS_API_PORT", 8095)
 MODEL_ID = "jarvis-local"
+MAX_BODY_BYTES = 16 * 1024 * 1024
 BRAIN_LOCK = threading.Lock()
 FENCE = "`" * 3
+_log = get_logger("JarvisAPI")
 
 
 def _extract_text(content) -> str:
@@ -65,7 +68,7 @@ def _extract_uploaded_doc_context(messages: list[dict]) -> str:
         if not txt:
             continue
         low = txt.lower()
-        if len(txt) >= 350 and (any(mk in low for mk in doc_markers) or len(txt) >= 900):
+        if len(txt) >= 350 and any(mk in low for mk in doc_markers):
             chunks.append(txt)
     return "\n\n".join(chunks)
 
@@ -148,7 +151,7 @@ def _run_jarvis(messages: list[dict]) -> str:
     if uploaded_doc_ctx and not user_images:
         with BRAIN_LOCK:
             try:
-                print(f"[Router] intent=webui_pdf_upload ({len(uploaded_doc_ctx)} chars)")
+                _log.info("intent=webui_pdf_upload (%d chars)", len(uploaded_doc_ctx))
                 reply = jarvis_pdf.answer_uploaded_context(user_text, uploaded_doc_ctx)
             except Exception as e:
                 reply = f"Error reading uploaded document context: {e}"
@@ -169,7 +172,7 @@ class JarvisAPIHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         if args and any(p in str(args[0]) for p in ("/hud/telemetry", "/hud/gesture")):
             return
-        print(f"[JarvisAPI] {self.address_string()} - {fmt % args}")
+        _log.info("%s - %s", self.address_string(), redact_secrets(fmt % args))
 
     def _send_cors_headers(self):
         jarvis_security.send_cors(self)
@@ -218,51 +221,6 @@ class JarvisAPIHandler(BaseHTTPRequestHandler):
                 },
             )
             return
-        if path == "/hud":
-            html_bytes = jarvis_hud_api.get_hud_html()
-            if html_bytes is None:
-                self._send_json(404, {"error": "hud/jarvis_hud.html not found"})
-                return
-            self.send_response(200)
-            self._send_cors_headers()
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(html_bytes)))
-            self.end_headers()
-            self.wfile.write(html_bytes)
-            return
-        if path == "/hud/telemetry":
-            self._send_json(200, jarvis_hud_api.get_telemetry())
-            return
-        if path == "/hud/graph":
-            qs = parse_qs(urlparse(self.path).query)
-            topic = (qs.get("topic") or [""])[0]
-            try:
-                limit = int((qs.get("limit") or ["60"])[0])
-            except ValueError:
-                limit = 60
-            self._send_json(200, jarvis_hud_api.get_graph_payload(topic=topic, limit=limit))
-            return
-        if path == "/hud/date":
-            qs = parse_qs(urlparse(self.path).query)
-            date_str = (qs.get("date") or [""])[0]
-            q = (qs.get("q") or [""])[0]
-            self._send_json(200, jarvis_hud_api.get_activity_by_date(date_str=date_str, query=q))
-            return
-        if path == "/hud/user":
-            qs = parse_qs(urlparse(self.path).query)
-            q = (qs.get("q") or [""])[0]
-            entity = (qs.get("entity") or [""])[0]
-            self._send_json(200, jarvis_hud_api.get_user_overview(query=q, entity=entity))
-            return
-        if path == "/hud/gesture":
-            qs = parse_qs(urlparse(self.path).query)
-            try:
-                since = int((qs.get("since") or ["0"])[0])
-            except ValueError:
-                since = 0
-            self._send_json(200, jarvis_hud_api.get_gestures(since=since))
-            return
         self._send_json(404, {"error": f"Not found: {path}"})
 
     def do_POST(self):
@@ -276,10 +234,17 @@ class JarvisAPIHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": f"Not found: {path}"})
             return
 
-        length = int(self.headers.get("Content-Length", 0))
+        try:
+            length = parse_content_length(self.headers, MAX_BODY_BYTES)
+        except ValueError as e:
+            self._send_json(413 if "exceeds" in str(e).lower() else 400, {"error": str(e)})
+            return
+
         raw_body = self.rfile.read(length) if length > 0 else b"{}"
         try:
             req = json.loads(raw_body.decode("utf-8"))
+            if not isinstance(req, dict):
+                raise ValueError("Expected JSON object")
         except Exception as e:
             self._send_json(400, {"error": f"Invalid JSON: {e}"})
             return
@@ -319,6 +284,7 @@ class JarvisAPIHandler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
 
+        # Tool-routed turns produce a complete reply; emit valid SSE framing.
         chunk1 = {
             "id": completion_id,
             "object": "chat.completion.chunk",
@@ -355,10 +321,15 @@ class JarvisAPIHandler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"[JarvisAPI] Serving {MODEL_ID} at http://{HOST}:{PORT}/v1")
+    try:
+        synced = jarvis_brain.sync_contacts()
+        _log.info("Synced %d contact(s).", synced)
+    except Exception as e:
+        _log.warning("Contact sync skipped: %s", e)
+    _log.info("Serving %s at http://%s:%d/v1", MODEL_ID, HOST, PORT)
     server = ThreadingHTTPServer((HOST, PORT), JarvisAPIHandler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\n[JarvisAPI] Stopped.")
+        _log.info("Stopped.")
 

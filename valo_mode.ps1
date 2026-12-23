@@ -1,4 +1,4 @@
-﻿function Get-FreeGB {
+function Get-FreeGB {
     $os = Get-CimInstance Win32_OperatingSystem
     return [math]::Round($os.FreePhysicalMemory / 1MB, 2)
 }
@@ -6,9 +6,10 @@
 $before = Get-FreeGB
 Write-Host "[Valo Mode] Free RAM before: $before GB"
 
-# Stop Jarvis Python processes (including open-webui & legacy jarvis_always.py) without touching unrelated Python work
+# Stop all Jarvis Python processes (leaves unrelated Python work untouched)
+$pattern = "jarvis_api\.py|jarvis_upgrades_server\.py|jarvis_bridge\.py|jarvis_tray\.py|jarvis_wake_oww\.py|open-webui"
 Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -match "jarvis_api\.py|jarvis_tray\.py|jarvis_always\.py|open-webui" } |
+    Where-Object { $_.CommandLine -match $pattern } |
     ForEach-Object {
         Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
         Write-Host "  Stopped $($_.Name) (PID $($_.ProcessId))"
@@ -30,12 +31,13 @@ Get-CimInstance Win32_Process -Filter "Name='java.exe'" -ErrorAction SilentlyCon
         Write-Host "  Stopped Neo4j java.exe (PID $($_.ProcessId))"
     }
 
-# Stop safe optional background apps (never touches Vanguard, Defender, Realtek, or GPU drivers)
-$bgApps = @(
-    "utweb", "FilmoraTray", "Overwolf", "OverwolfLauncher", "OverwolfBrowser",
-    "AdobeCollabSync", "AdskAccessCore", "EpicGamesLauncher",
-    "steam", "steamwebhelper", "ollama", "ollama app", "CirkitCreateAgent"
-)
+# Optional comma-separated list from JARVIS_GAMING_CLOSE_APPS env var
+$defaultBgApps = @("Overwolf", "OverwolfLauncher", "OverwolfBrowser", "ollama", "ollama app")
+$bgApps = if ($env:JARVIS_GAMING_CLOSE_APPS) {
+    $env:JARVIS_GAMING_CLOSE_APPS.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+} else {
+    $defaultBgApps
+}
 foreach ($app in $bgApps) {
     Get-Process -Name $app -ErrorAction SilentlyContinue | ForEach-Object {
         Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue

@@ -2,8 +2,10 @@ import ctypes, json, sys
 from ctypes import wintypes
 from pathlib import Path
 
-sys.path.insert(0, r"C:\Users\HP\jarvis")
+ROOT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT_DIR))
 import jarvis_whatsapp_call as wa
+from jarvis_config import CONFIG_DIR
 
 user32 = ctypes.windll.user32
 
@@ -45,7 +47,7 @@ else:
     cfg["voice"] = {"dx_from_right": wr - ax, "dy_from_top": ay - wt, "needs_dropdown": False}
     print(f"   Saved voice offset: dx={wr - ax}, dy={ay - wt}")
 
-out_path = Path(r"C:\Users\HP\jarvis\config\whatsapp_call_coords.json")
+out_path = CONFIG_DIR / "whatsapp_call_coords.json"
 out_path.parent.mkdir(parents=True, exist_ok=True)
 out_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 print("[OK] Saved calibration to", out_path)

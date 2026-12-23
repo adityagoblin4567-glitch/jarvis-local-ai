@@ -21,14 +21,14 @@ from typing import Dict, List, Optional, Tuple
 from jarvis_config import get_env
 
 CLOUD_WEB_KEYWORDS = (
-    "latest", "today", "news", "price", "current", "search the web",
-    "google search", "grounded", "deep research", "2026", "weather",
-    "who won", "stock", "release date", "changelog", "docs",
+    "latest news", "today's news", "breaking news", "search the web",
+    "google search", "grounded", "deep research", "weather",
+    "who won", "stock price", "release date", "changelog",
 )
 
 CLAUDE_HEAVY_KEYWORDS = (
     "refactor", "video edit", "ffmpeg script", "edit plan", "architecture",
-    "debug this", "write a full", "review code", "complex derivation",
+    "debug this", "review code", "complex derivation",
 )
 
 
@@ -69,35 +69,58 @@ def _strip_prefix(prompt: str) -> str:
     return re.sub(r"^@(gemini|claude|local)\s+", "", prompt.strip(), flags=re.IGNORECASE)
 
 
+def _format_history_prompt(prompt: str, messages: Optional[List[dict]]) -> str:
+    if not messages or len(messages) <= 1:
+        return prompt
+    lines = []
+    for m in messages[-8:-1]:
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant"):
+            txt = str(m.get("content") or "").strip()
+            if txt:
+                lines.append(f"{m['role'].capitalize()}: {txt}")
+    if not lines:
+        return prompt
+    return "Conversation context:\n" + "\n".join(lines) + f"\n\nLatest request: {prompt}"
+
+
 def _http_post_json(url: str, payload: dict, timeout: float = 120.0) -> dict:
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
-        url, data=data, method="POST",
-        headers={"Content-Type": "application/json",
-                 **(jarvis_security.auth_headers() if re.match(r"http://(127\.0\.0\.1|localhost):809[56]/", url) else {})}
+        url,
+        data=data,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            **(jarvis_security.auth_headers() if re.match(r"http://(127\.0\.0\.1|localhost):809[56]/", url) else {}),
+        },
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
 def _call_local(prompt: str, system: str = "", messages: Optional[List[dict]] = None) -> dict:
-    # OPENWEBUI_LOCAL_HOOK_V1: Prefer Open WebUI (:3000) for local queries; fallback to llama (:8080)
+    # Prefer Open WebUI (:3000) only when configured to a non-self model to prevent recursion into :8095
     try:
-        import jarvis_openwebui as _j_owui
-        if _j_owui.is_online():
-            _ow = _j_owui.ask_openwebui(messages=messages)
-            if _ow.get('ok') and _ow.get('answer'):
+        import jarvis_openwebui as owui
+        configured_model = get_env("OPENWEBUI_MODEL", "").strip()
+        if configured_model and configured_model != "jarvis-local" and owui.is_online():
+            ow = owui.ask_openwebui(
+                prompt=prompt,
+                system_prompt=system,
+                messages=messages,
+                model=configured_model,
+            )
+            if ow.get("ok") and ow.get("reply"):
                 return {
-                    'ok': True,
-                    'provider': _ow.get('provider', 'openwebui'),
-                    'model': _ow.get('model', ''),
-                    'answer': _ow['answer'],
-                    'reply': _ow['answer'],
-                    'text': _ow['answer'],
-                    'sources': [],
+                    "ok": True,
+                    "provider": ow.get("provider", "openwebui"),
+                    "model": ow.get("model", configured_model),
+                    "reply": ow["reply"],
+                    "citations": [],
                 }
     except Exception:
         pass
+
     api_base = get_env("JARVIS_API_BASE", "http://127.0.0.1:8095").rstrip("/")
     llama_base = get_env("LLAMA_API_BASE", "http://127.0.0.1:8080").rstrip("/")
     msg_list = list(messages or [])
@@ -121,7 +144,7 @@ def _call_local(prompt: str, system: str = "", messages: Optional[List[dict]] = 
             return {"ok": True, "provider": "local", "model": model_name, "reply": text, "citations": []}
         except Exception as e:
             last_err = e
-    return {"ok": False, "provider": "local", "error": f"Local Jarvis/llama unreachable: {last_err}"}
+    return {"ok": False, "provider": "local", "error": f"Local Jarvis/llama unreachable: {last_err}", "citations": []}
 
 
 def _extract_gemini_citations(interaction) -> List[dict]:
@@ -146,12 +169,14 @@ def _call_gemini(
     use_search: bool = True,
     image_bytes: Optional[bytes] = None,
     image_mime: str = "image/png",
+    messages: Optional[List[dict]] = None,
 ) -> dict:
     api_key = get_env("GEMINI_API_KEY") or get_env("GOOGLE_API_KEY")
     if not api_key:
-        return {"ok": False, "provider": "gemini", "error": "Set GEMINI_API_KEY in .env first."}
+        return {"ok": False, "provider": "gemini", "error": "Set GEMINI_API_KEY in .env first.", "citations": []}
 
     model = get_env("GEMINI_MODEL", "gemini-helium")
+    full_prompt = _format_history_prompt(prompt, messages)
     try:
         from google import genai
         client = genai.Client(api_key=api_key)
@@ -159,11 +184,11 @@ def _call_gemini(
         if image_bytes:
             b64 = base64.b64encode(image_bytes).decode("utf-8")
             inp = [
-                {"type": "text", "text": prompt or "Analyze this image carefully."},
+                {"type": "text", "text": full_prompt or "Analyze this image carefully."},
                 {"type": "image", "data": b64, "mime_type": image_mime},
             ]
         else:
-            inp = prompt
+            inp = full_prompt
 
         kwargs = {"model": model, "input": inp}
         if system:
@@ -183,9 +208,9 @@ def _call_gemini(
             "citations": citations,
         }
     except ImportError:
-        return {"ok": False, "provider": "gemini", "error": 'Missing SDK. Run: pip install -U "google-genai>=3.2.0"'}
+        return {"ok": False, "provider": "gemini", "error": 'Missing SDK. Run: pip install -U "google-genai>=3.2.0"', "citations": []}
     except Exception as e:
-        return {"ok": False, "provider": "gemini", "error": str(e)}
+        return {"ok": False, "provider": "gemini", "error": str(e), "citations": []}
 
 
 def _call_claude(
@@ -193,15 +218,22 @@ def _call_claude(
     system: str = "",
     image_bytes: Optional[bytes] = None,
     image_mime: str = "image/png",
+    messages: Optional[List[dict]] = None,
 ) -> dict:
     api_key = get_env("ANTHROPIC_API_KEY")
     if not api_key:
-        return {"ok": False, "provider": "claude", "error": "Set ANTHROPIC_API_KEY in .env first."}
+        return {"ok": False, "provider": "claude", "error": "Set ANTHROPIC_API_KEY in .env first.", "citations": []}
 
     model = get_env("CLAUDE_MODEL", "claude-sonnet-5-6")
     try:
         from anthropic import Anthropic
         client = Anthropic(api_key=api_key)
+
+        claude_msgs = []
+        if messages:
+            for m in messages[-8:]:
+                if isinstance(m, dict) and m.get("role") in ("user", "assistant"):
+                    claude_msgs.append({"role": m["role"], "content": str(m.get("content") or "")})
 
         if image_bytes:
             b64 = base64.b64encode(image_bytes).decode("utf-8")
@@ -209,14 +241,15 @@ def _call_claude(
                 {"type": "image", "source": {"type": "base64", "media_type": image_mime, "data": b64}},
                 {"type": "text", "text": prompt or "Analyze this image carefully."},
             ]
-        else:
-            content = prompt
+            claude_msgs = [*claude_msgs[:-1], {"role": "user", "content": content}] if claude_msgs else [{"role": "user", "content": content}]
+        elif not claude_msgs:
+            claude_msgs = [{"role": "user", "content": prompt}]
 
         # IMPORTANT: No temperature/top_p/top_k (removed in Claude API 2026-10-21 / anthropic v2+)
         kwargs = {
             "model": model,
             "max_tokens": 4096,
-            "messages": [{"role": "user", "content": content}],
+            "messages": claude_msgs,
         }
         if system:
             kwargs["system"] = system
@@ -231,9 +264,9 @@ def _call_claude(
             "citations": [],
         }
     except ImportError:
-        return {"ok": False, "provider": "claude", "error": "Missing SDK. Run: pip install -U anthropic"}
+        return {"ok": False, "provider": "claude", "error": "Missing SDK. Run: pip install -U anthropic", "citations": []}
     except Exception as e:
-        return {"ok": False, "provider": "claude", "error": str(e)}
+        return {"ok": False, "provider": "claude", "error": str(e), "citations": []}
 
 
 def route_query(
@@ -246,16 +279,17 @@ def route_query(
     image_mime: Optional[str] = None,
     messages: Optional[List[dict]] = None,
     fallback_local: bool = True,
+    skip_commands: bool = False,
 ) -> dict:
     """Route a text or image prompt to Local llama, Gemini (Search Grounded), or Claude."""
-    # JARVIS_CMD_ROUTER_V1: Execute direct desktop commands before LLM routing
-    try:
-        import jarvis_commands as _j_cmd
-        _cr = _j_cmd.try_execute(str(prompt or ''), provider=str(provider or 'auto'))
-        if _cr.get('handled'):
-            return _cr
-    except Exception:
-        pass
+    if not skip_commands:
+        try:
+            import jarvis_commands
+            cmd_res = jarvis_commands.try_execute(str(prompt or ""), provider=str(provider or "auto"))
+            if cmd_res.get("handled"):
+                return cmd_res
+        except Exception:
+            pass
     clean_prompt = _strip_prefix(prompt or "")
 
     if image_path and not image_bytes:
@@ -268,11 +302,22 @@ def route_query(
     sys_msg = system or "You are Jarvis, a concise, analytical desktop AI assistant."
 
     if chosen == "gemini":
-        res = _call_gemini(clean_prompt, system=sys_msg, use_search=use_search,
-                           image_bytes=image_bytes, image_mime=image_mime or "image/png")
+        res = _call_gemini(
+            clean_prompt,
+            system=sys_msg,
+            use_search=use_search,
+            image_bytes=image_bytes,
+            image_mime=image_mime or "image/png",
+            messages=messages,
+        )
     elif chosen == "claude":
-        res = _call_claude(clean_prompt, system=sys_msg,
-                           image_bytes=image_bytes, image_mime=image_mime or "image/png")
+        res = _call_claude(
+            clean_prompt,
+            system=sys_msg,
+            image_bytes=image_bytes,
+            image_mime=image_mime or "image/png",
+            messages=messages,
+        )
     else:
         res = _call_local(clean_prompt, system=sys_msg, messages=messages)
 
@@ -281,24 +326,13 @@ def route_query(
         if fb.get("ok"):
             fb["note"] = f"Fell back from {chosen} ({res.get('error')})"
             fb["route_reason"] = reason
+            fb["reply_with_citations"] = fb.get("reply", "")
             return fb
 
     res["route_reason"] = reason
     if res.get("citations"):
         c_lines = "\n".join(f"- [{c['title']}]({c['url']})" for c in res["citations"][:8])
         res["reply_with_citations"] = f"{res.get('reply', '').rstrip()}\n\n**Sources:**\n{c_lines}"
-    else:
+    elif res.get("ok"):
         res["reply_with_citations"] = res.get("reply", "")
     return res
-# === JARVIS_ROUTER_COMPAT_V1: Legacy imports kept for jarvis_brain.py ===
-def enrich_with_clipboard_context(text: str, *args, **kwargs) -> str:
-    return text
-
-def plan_natural_intent(text: str, *args, **kwargs):
-    return None
-
-def dispatch_single_intent(*args, **kwargs):
-    return None
-
-def execute_chained_steps(*args, **kwargs):
-    return None

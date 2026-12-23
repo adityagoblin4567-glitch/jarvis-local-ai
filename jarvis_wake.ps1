@@ -7,7 +7,7 @@ param(
 
 Add-Type -AssemblyName System.Speech
 
-$logPath = "C:\Users\HP\jarvis\logs\jarvis_wake.log"
+$logPath = Join-Path $PSScriptRoot "logs\jarvis_wake.log"
 New-Item -ItemType Directory -Path (Split-Path $logPath) -Force | Out-Null
 
 function Write-WakeLog([string]$text) {
@@ -52,8 +52,8 @@ try {
     $maxDurSec = 3.20
     $lastTrigger = [datetime]::MinValue
     $lastSigLog = [datetime]::MinValue
-    $vbsPath = "C:\Users\HP\jarvis\launch_jarvis_hud.vbs"
-    $psHudPath = "C:\Users\HP\jarvis\launch_jarvis_hud.ps1"
+    $vbsPath = Join-Path $PSScriptRoot "launch_jarvis_hud.vbs"
+    $psHudPath = Join-Path $PSScriptRoot "launch_jarvis_hud.ps1"
     $eventIds = @("JarvisRec", "JarvisRej", "JarvisState", "JarvisComp", "JarvisSig")
     $phrases = @(
         "wake up jarvis",

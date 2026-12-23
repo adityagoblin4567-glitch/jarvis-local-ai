@@ -1,4 +1,4 @@
-﻿import ctypes
+import ctypes
 import difflib
 import os
 import re

@@ -1,9 +1,15 @@
-﻿import os
+import atexit
+import os
 import re
+import threading
 import time
 
-ENV_PATH = os.path.join(os.path.dirname(__file__), ".env")
+from jarvis_config import ENV_PATH, load_env
+from jarvis_utils import get_logger
+
+_log = get_logger("JarvisGraph")
 _DRIVER = None
+_DRIVER_LOCK = threading.Lock()
 _UNAVAILABLE_UNTIL = 0.0
 
 STOP_WORDS = {
@@ -16,62 +22,68 @@ STOP_WORDS = {
 
 
 def _load_env() -> dict[str, str]:
-    cfg = {
-        "NEO4J_URI": os.environ.get("NEO4J_URI", "bolt://127.0.0.1:7687"),
-        "NEO4J_USER": os.environ.get("NEO4J_USER", "neo4j"),
-        "NEO4J_PASSWORD": os.environ.get("NEO4J_PASSWORD", ""),
+    merged = load_env()
+    return {
+        "NEO4J_URI": merged.get("NEO4J_URI", "bolt://127.0.0.1:7687"),
+        "NEO4J_USER": merged.get("NEO4J_USER", "neo4j"),
+        "NEO4J_PASSWORD": merged.get("NEO4J_PASSWORD", ""),
     }
-    if os.path.exists(ENV_PATH):
-        with open(ENV_PATH, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                k = k.strip()
-                v = v.strip().strip('"').strip("'")
-                if k in cfg:
-                    cfg[k] = v
-    return cfg
+
+
+def _close_driver() -> None:
+    global _DRIVER
+    with _DRIVER_LOCK:
+        if _DRIVER is not None:
+            try:
+                _DRIVER.close()
+            except Exception:
+                pass
+            _DRIVER = None
+
+
+atexit.register(_close_driver)
 
 
 def _get_driver():
     global _DRIVER, _UNAVAILABLE_UNTIL
     if _DRIVER is not None:
         return _DRIVER
-    if time.time() < _UNAVAILABLE_UNTIL:
-        return None
-    try:
-        from neo4j import GraphDatabase
-    except ImportError:
-        print("[Graph] Python package 'neo4j' is not installed in frida-env.")
-        _UNAVAILABLE_UNTIL = time.time() + 300
-        return None
+    with _DRIVER_LOCK:
+        if _DRIVER is not None:
+            return _DRIVER
+        if time.time() < _UNAVAILABLE_UNTIL:
+            return None
+        try:
+            from neo4j import GraphDatabase
+        except ImportError:
+            _log.warning("Python package 'neo4j' is not installed.")
+            _UNAVAILABLE_UNTIL = time.time() + 300
+            return None
 
-    cfg = _load_env()
-    if not cfg["NEO4J_PASSWORD"]:
-        print(f"[Graph] NEO4J_PASSWORD not found in {ENV_PATH}.")
-        _UNAVAILABLE_UNTIL = time.time() + 60
-        return None
+        cfg = _load_env()
+        if not cfg["NEO4J_PASSWORD"]:
+            _log.info("NEO4J_PASSWORD not found in %s; graph memory disabled.", ENV_PATH)
+            _UNAVAILABLE_UNTIL = time.time() + 60
+            return None
 
-    try:
-        driver = GraphDatabase.driver(
-            cfg["NEO4J_URI"],
-            auth=(cfg["NEO4J_USER"], cfg["NEO4J_PASSWORD"]),
-            connection_timeout=3.0,
-        )
-        driver.verify_connectivity()
-        with driver.session() as session:
-            session.run(
-                "CREATE CONSTRAINT entity_name_lower IF NOT EXISTS "
-                "FOR (e:Entity) REQUIRE e.name_lower IS UNIQUE"
+        try:
+            driver = GraphDatabase.driver(
+                cfg["NEO4J_URI"],
+                auth=(cfg["NEO4J_USER"], cfg["NEO4J_PASSWORD"]),
+                connection_timeout=3.0,
             )
-        _DRIVER = driver
-        return _DRIVER
-    except Exception as e:
-        print(f"[Graph] Neo4j offline ({e}); continuing with vector memory only.")
-        _UNAVAILABLE_UNTIL = time.time() + 45
-        return None
+            driver.verify_connectivity()
+            with driver.session() as session:
+                session.run(
+                    "CREATE CONSTRAINT entity_name_lower IF NOT EXISTS "
+                    "FOR (e:Entity) REQUIRE e.name_lower IS UNIQUE"
+                )
+            _DRIVER = driver
+            return _DRIVER
+        except Exception as e:
+            _log.info("Neo4j offline (%s); continuing with vector memory only.", e)
+            _UNAVAILABLE_UNTIL = time.time() + 45
+            return None
 
 
 def is_graph_available() -> bool:
@@ -212,6 +224,7 @@ def list_graph_links(topic: str = "", limit: int = 25) -> list[dict]:
 
 
 def delete_memory_links(memory_id: int) -> int:
+    """Remove memory_id from edges, delete empty edges, and prune only affected orphaned nodes."""
     driver = _get_driver()
     if driver is None:
         return 0
@@ -219,18 +232,22 @@ def delete_memory_links(memory_id: int) -> int:
     with driver.session() as session:
         res = session.run(
             """
-            MATCH ()-[r]->()
+            MATCH (a:Entity)-[r]->(b:Entity)
             WHERE $mem_id IN coalesce(r.memory_ids, [])
             SET r.memory_ids = [x IN r.memory_ids WHERE x <> $mem_id]
-            WITH r
+            WITH a, b, r
             WHERE size(r.memory_ids) = 0
             DELETE r
-            RETURN count(r) AS deleted_count
+            WITH collect(DISTINCT a) + collect(DISTINCT b) AS touched, count(r) AS deleted_count
+            UNWIND touched AS n
+            WITH n, deleted_count
+            WHERE n IS NOT NULL AND NOT EXISTS { (n)--() }
+            DELETE n
+            RETURN max(deleted_count) AS deleted_count
             """,
             mem_id=int(memory_id),
         ).single()
-        session.run("MATCH (n:Entity) WHERE NOT EXISTS { (n)--() } DELETE n")
-        return int(res["deleted_count"]) if res else 0
+        return int(res["deleted_count"]) if res and res["deleted_count"] is not None else 0
 
 
 def format_graph_links(links: list[dict]) -> str:
@@ -247,7 +264,7 @@ def format_graph_links(links: list[dict]) -> str:
 if __name__ == "__main__":
     print("Running Neo4j graph self-test...")
     if not is_graph_available():
-        print("Neo4j is not reachable. Start Neo4j and check C:\\Users\\HP\\jarvis\\.env.")
+        print(f"Neo4j is not reachable. Start Neo4j and check {ENV_PATH}.")
         raise SystemExit(1)
 
     sample_triples = [

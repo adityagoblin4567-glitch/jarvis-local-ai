@@ -1,10 +1,10 @@
-﻿import csv
+import csv
 import difflib
 import os
 import re
 
 CONTACTS_CSV = os.path.join(os.path.dirname(__file__), "contacts.csv")
-DEFAULT_COUNTRY_CODE = "91"
+DEFAULT_COUNTRY_CODE = os.environ.get("DEFAULT_COUNTRY_CODE", "91").strip() or "91"
 
 # Optional nicknames if a contact is saved under a different name in Google Contacts
 ALIASES = {
