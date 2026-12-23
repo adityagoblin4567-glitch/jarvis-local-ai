@@ -26,4 +26,4 @@ jobs:
           python -m compileall -q .
 
       - name: Run unit tests
-        run: pytest
+        run: python -m pytest
