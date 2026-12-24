@@ -48,7 +48,7 @@ FOLDER_ALIASES = {
     "pictures": str(Path.home() / "Pictures"),
     "videos": str(Path.home() / "Videos"),
     "music": str(Path.home() / "Music"),
-    "jarvis": r"C:\Users\HP\jarvis",
+    "jarvis": str(Path(__file__).resolve().parent),
     "c drive": "C:\\",
     "d drive": "D:\\",
     "e drive": "E:\\",

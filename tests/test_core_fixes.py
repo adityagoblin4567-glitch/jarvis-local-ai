@@ -259,3 +259,34 @@ def test_security_token_roundtrip(tmp_path: Path, monkeypatch):
     # Ensure atomic reuse returns same token
     assert jarvis_security.get_token() == tok
     assert json.loads(json.dumps(jarvis_security.auth_headers()))["Authorization"] == f"Bearer {tok}"
+
+
+def test_study_questions_do_not_hijack_youtube_or_calendar():
+    import ast
+    import re
+
+    brain_path = Path(__file__).resolve().parent.parent / "jarvis_brain.py"
+    tree = ast.parse(brain_path.read_text(encoding="utf-8"))
+    wanted = {"_is_study_question", "_is_calendar_request", "_is_youtube_request"}
+    defs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
+    assert {d.name for d in defs} == wanted
+    ns = {"re": re, "LAST_YT_RESULTS": []}
+    exec(compile(ast.Module(body=defs, type_ignores=[]), str(brain_path), "exec"), ns)
+
+    assert not ns["_is_youtube_request"]("Explain how YouTube recommendation algorithm works")
+    assert not ns["_is_calendar_request"]("what is a schedule in real time systems")
+
+    # Real user requests must still route correctly
+    assert ns["_is_calendar_request"]("what is my schedule tomorrow")
+    assert ns["_is_calendar_request"]("Explain my calendar events today")
+    assert ns["_is_youtube_request"]("play lo-fi music on youtube")
+
+
+def test_no_hardcoded_hp_user_paths():
+    root = Path(__file__).resolve().parent.parent
+    offenders = []
+    for path in root.glob("*.py"):
+        text = path.read_text(encoding="utf-8", errors="ignore").lower()
+        if "users\\hp" in text or "users/hp" in text:
+            offenders.append(path.name)
+    assert offenders == []
