@@ -2,9 +2,9 @@
 """Interactive first-run setup wizard for Jarvis Local AI.
 
 Uses only the Python standard library so anyone can run it right after cloning:
-    python setup.py              # interactive wizard
-    python setup.py --check      # verify prerequisites without changing files
-    python setup.py --mode demo  # preview demo instructions
+    python setup_wizard.py              # interactive wizard
+    python setup_wizard.py --check      # verify prerequisites without changing files
+    python setup_wizard.py --mode demo  # preview demo instructions
 """
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ def merge_env_text(base_text: str, updates: Dict[str, str], overwrite_existing: 
     if remaining:
         if out and out[-1].strip():
             out.append("")
-        out.append("# Added by setup.py")
+        out.append("# Added by setup_wizard.py")
         for k in remaining:
             out.append(f"{k}={updates[k]}")
 

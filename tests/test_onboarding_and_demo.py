@@ -1,4 +1,4 @@
-"""Cross-platform tests for setup.py, run_demo.py, Ollama config, and Windows .bat wrappers."""
+"""Cross-platform tests for setup_wizard.py, run_demo.py, Ollama config, and Windows .bat wrappers."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import jarvis_router
 import run_demo
-import setup
+import setup_wizard
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -23,14 +23,14 @@ def test_bat_launchers_exist_and_bypass_execution_policy():
     assert "-ExecutionPolicy Bypass" in stop_bat
 
 
-def test_setup_merge_env_preserves_comments_and_existing_secrets():
+def test_setup_wizard_merge_env_preserves_comments_and_existing_secrets():
     base = (
         "# Security\n"
         "GEMINI_API_KEY=existing-secret\n"
         "ANTHROPIC_API_KEY=\n"
         "CONFIRM_WHATSAPP=true\n"
     )
-    merged = setup.merge_env_text(
+    merged = setup_wizard.merge_env_text(
         base,
         {
             "GEMINI_API_KEY": "should-not-overwrite",
@@ -45,8 +45,8 @@ def test_setup_merge_env_preserves_comments_and_existing_secrets():
     assert "LLAMA_MODEL=llama3.2" in merged
 
 
-def test_setup_build_brain_env_keeps_safety_defaults():
-    cfg = setup.build_brain_env("ollama", ollama_model="qwen2.5:7b")
+def test_setup_wizard_build_brain_env_keeps_safety_defaults():
+    cfg = setup_wizard.build_brain_env("ollama", ollama_model="qwen2.5:7b")
     assert cfg["LLAMA_API_BASE"] == "http://127.0.0.1:11434"
     assert cfg["LLAMA_MODEL"] == "qwen2.5:7b"
     assert cfg["CONFIRM_WHATSAPP"] == "true"
@@ -56,10 +56,10 @@ def test_setup_build_brain_env_keeps_safety_defaults():
     assert cfg["JARVIS_AUTO_CALL_WHATSAPP"] == "false"
 
 
-def test_setup_ensure_api_token_roundtrip(tmp_path: Path):
+def test_setup_wizard_ensure_api_token_roundtrip(tmp_path: Path):
     tok_file = tmp_path / "api_token.txt"
-    tok1, created1 = setup.ensure_api_token(tok_file)
-    tok2, created2 = setup.ensure_api_token(tok_file)
+    tok1, created1 = setup_wizard.ensure_api_token(tok_file)
+    tok2, created2 = setup_wizard.ensure_api_token(tok_file)
     assert created1 is True
     assert created2 is False
     assert tok1 == tok2
