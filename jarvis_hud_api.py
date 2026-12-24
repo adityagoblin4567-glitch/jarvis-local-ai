@@ -143,14 +143,19 @@ def get_hud_html() -> bytes | None:
 
 
 def _check_llama_props() -> tuple[bool, bool | None]:
-    try:
-        req = urllib.request.Request(LLAMA_PROPS_URL, method="GET")
-        with urllib.request.urlopen(req, timeout=0.6) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        sleeping = payload.get("is_sleeping")
-        return True, (sleeping if isinstance(sleeping, bool) else None)
-    except Exception:
-        return False, None
+    base = get_env("LLAMA_API_BASE", "http://127.0.0.1:8080").rstrip("/")
+    for url, is_ollama in ((f"{base}/props", False), (f"{base}/api/tags", True)):
+        try:
+            req = urllib.request.Request(url, method="GET")
+            with urllib.request.urlopen(req, timeout=0.6) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            if is_ollama:
+                return ("models" in payload), False
+            sleeping = payload.get("is_sleeping")
+            return True, (sleeping if isinstance(sleeping, bool) else None)
+        except Exception:
+            continue
+    return False, None
 
 
 def _get_proc_summary() -> dict:

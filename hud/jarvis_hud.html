@@ -1430,6 +1430,7 @@
 
     window.jarvisHUD = {
       openPdfs: () => openModuleDrawer('pdfs'),
+      openModule: (m) => openModuleDrawer(m),
       openChat: openChatDrawer,
       applyGesture({ dx = 0, dy = 0, zoomDelta = 0, swipe = 0, locked } = {}) {
         if (typeof locked === 'boolean') state.locked = locked;
@@ -2745,6 +2746,171 @@
     const obs = new MutationObserver(linkify);
     obs.observe(el, { childList: true, subtree: true, characterData: true });
     linkify();
+  })();
+</script>
+
+<!-- JARVIS_QUICK_NAV_DOCK_V1 -->
+<style>
+  #jarvisUpgradeBar {
+    top: 48px !important;
+    right: 18px !important;
+    max-width: none !important;
+    flex-wrap: nowrap !important;
+    gap: 4px !important;
+    align-items: center !important;
+    z-index: 940 !important;
+  }
+  #jarvisUpgradeBar .ju-btn, #jarvisUpgradeBar .ju-select {
+    padding: 4px 7px !important;
+    font-size: 9.5px !important;
+    white-space: nowrap !important;
+  }
+  .side-panel {
+    top: 90px !important;
+  }
+  .drawer {
+    top: 90px !important;
+    bottom: 132px !important;
+    z-index: 960 !important;
+  }
+  .ju-drawer {
+    top: 90px !important;
+    z-index: 965 !important;
+  }
+  #jarvisQuickDock {
+    position: fixed;
+    top: 48px;
+    left: 18px;
+    z-index: 940;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 6px;
+    background: rgba(4, 18, 32, 0.82);
+    border: 1px solid rgba(56, 243, 255, 0.28);
+    border-radius: 999px;
+    backdrop-filter: blur(8px);
+    box-shadow: 0 0 18px rgba(56, 243, 255, 0.12);
+    font: 9.5px Consolas, "Courier New", monospace;
+    letter-spacing: 0.08em;
+  }
+  #jarvisQuickDock button, #jarvisQuickDock a {
+    appearance: none;
+    background: rgba(56, 243, 255, 0.08);
+    color: #d9f7ff;
+    border: 1px solid rgba(56, 243, 255, 0.24);
+    border-radius: 999px;
+    padding: 3px 9px;
+    font: inherit;
+    letter-spacing: inherit;
+    text-decoration: none;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  }
+  #jarvisQuickDock button:hover, #jarvisQuickDock a:hover {
+    background: rgba(56, 243, 255, 0.24);
+    border-color: rgba(56, 243, 255, 0.72);
+    color: #fff;
+  }
+  #jarvisQuickDock .dock-accent {
+    background: rgba(110, 231, 183, 0.14);
+    border-color: rgba(110, 231, 183, 0.45);
+    color: #a7f3d0;
+  }
+  #jarvisStarterChips {
+    position: fixed;
+    bottom: 132px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 35;
+    display: flex;
+    gap: 6px;
+    flex-wrap: nowrap;
+    justify-content: center;
+    max-width: calc(100vw - 300px);
+    font: 10px Consolas, "Courier New", monospace;
+  }
+  #jarvisStarterChips button {
+    background: rgba(4, 18, 32, 0.78);
+    color: rgba(217, 247, 255, 0.88);
+    border: 1px dashed rgba(56, 243, 255, 0.36);
+    border-radius: 999px;
+    padding: 4px 10px;
+    font: inherit;
+    white-space: nowrap;
+    cursor: pointer;
+    backdrop-filter: blur(4px);
+    transition: all 0.15s ease;
+  }
+  #jarvisStarterChips button:hover {
+    background: rgba(56, 243, 255, 0.2);
+    border-style: solid;
+    border-color: #38f3ff;
+    color: #fff;
+  }
+  .quick-banner {
+    bottom: 168px !important;
+    z-index: 50 !important;
+  }
+</style>
+<nav id="jarvisQuickDock" aria-label="Jarvis Quick Navigation">
+  <a id="dockOpenWebUI" href="http://127.0.0.1:3000" target="_blank" rel="noopener" title="Open WebUI browser chat (:3000)">OPEN WEBUI</a>
+  <a id="dockOpen3D" class="dock-accent" href="http://127.0.0.1:8096/hud/3d" target="_blank" rel="noopener" title="Open 3D Hologram Workbench">3D HOLOGRAM</a>
+  <button type="button" id="dockNotes">NOTES</button>
+  <button type="button" id="dockPdfs">PDFs</button>
+  <button type="button" id="dockChat">CHAT</button>
+</nav>
+<div id="jarvisStarterChips" aria-label="Quick starter prompts">
+  <button type="button" data-prompt="When is my capstone demo?">Recall demo date</button>
+  <button type="button" data-prompt="@gemini latest Python 3.13 highlights">@gemini web query</button>
+  <button type="button" data-prompt="Draft a WhatsApp message to Rohan saying I'm running 10 min late">Safe WhatsApp draft</button>
+  <button type="button" data-prompt="Check my CPU and RAM stats">System stats</button>
+</div>
+<script>
+  (function () {
+    const isDemo = !!window.__JARVIS_DEMO__;
+    const open3d = document.getElementById('dockOpen3D');
+    const openWebUI = document.getElementById('dockOpenWebUI');
+    if (isDemo && open3d) {
+      open3d.href = '/hud/3d';
+      open3d.removeAttribute('target');
+    }
+    if (isDemo && openWebUI) {
+      openWebUI.addEventListener('click', (e) => {
+        e.preventDefault();
+        const banner = document.getElementById('quickBanner');
+        const title = document.getElementById('quickBannerTitle');
+        const text = document.getElementById('quickBannerText');
+        if (banner && title && text) {
+          title.textContent = 'DEMO MODE // OPEN WEBUI';
+          text.textContent = 'Open WebUI runs at http://127.0.0.1:3000 in live mode. Run Setup-Jarvis.bat (or Start-Jarvis.bat) to connect your own local or cloud LLM.';
+          banner.style.display = 'block';
+        }
+      });
+    }
+    const dockNotes = document.getElementById('dockNotes');
+    const dockPdfs = document.getElementById('dockPdfs');
+    const dockChat = document.getElementById('dockChat');
+    if (dockNotes) dockNotes.onclick = () => window.jarvisHUD && window.jarvisHUD.openModule && window.jarvisHUD.openModule('notes');
+    if (dockPdfs) dockPdfs.onclick = () => window.jarvisHUD && window.jarvisHUD.openPdfs && window.jarvisHUD.openPdfs();
+    if (dockChat) dockChat.onclick = () => window.jarvisHUD && window.jarvisHUD.openChat && window.jarvisHUD.openChat();
+
+    const chips = document.getElementById('jarvisStarterChips');
+    if (chips) {
+      chips.querySelectorAll('button[data-prompt]').forEach((btn) => {
+        btn.onclick = () => {
+          const inp = document.getElementById('cmdInput');
+          const send = document.getElementById('btnSend');
+          if (inp) {
+            inp.value = btn.dataset.prompt || '';
+            inp.focus();
+            if (send) send.click();
+          }
+          if (!isDemo) chips.style.display = 'none';
+        };
+      });
+    }
   })();
 </script>
 
