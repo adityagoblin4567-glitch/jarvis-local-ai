@@ -12,12 +12,15 @@ from datetime import datetime, timedelta
 os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
 
 import requests
-from transformers import logging as hf_logging
-hf_logging.set_verbosity_error()
+try:
+    from transformers import logging as hf_logging
+    hf_logging.set_verbosity_error()
+except ImportError:
+    hf_logging = None
 
 from contacts_store import normalize_phone
 from decider import get_pipeline, route
-from jarvis_config import get_bool
+from jarvis_config import get_bool, get_env
 from jarvis_google_auth import get_google_service
 from jarvis_utils import ORDINAL_WORDS, extract_json_object, get_logger
 from jarvis_calendar import create_event, delete_event, list_events, update_event
@@ -72,13 +75,51 @@ from memory_store import (
     sync_contacts,
 )
 
+import threading as _threading
+import time as _time
+
 _log = get_logger("JarvisBrain")
-LLM_URL = os.getenv("LLM_URL", "http://127.0.0.1:8080/v1")
+LLM_URL = get_env("LLM_URL", "http://127.0.0.1:8080/v1").rstrip("/")
 
 # Override any of these in .env (CONFIRM_WHATSAPP / CONFIRM_EMAIL / CONFIRM_CALENDAR)
 CONFIRM_WHATSAPP = get_bool("CONFIRM_WHATSAPP", True)
 CONFIRM_EMAIL = get_bool("CONFIRM_EMAIL", True)
 CONFIRM_CALENDAR = get_bool("CONFIRM_CALENDAR", True)
+
+_PENDING_LOCK = _threading.Lock()
+_PENDING_ACTION: dict | None = None
+_PENDING_TTL_SEC = 300.0
+_CONFIRM_WORDS = frozenset({"confirm", "yes", "y", "send", "send it", "approve", "proceed", "go ahead", "do it"})
+_CANCEL_WORDS = frozenset({"cancel", "no", "n", "abort", "stop", "never mind", "nevermind"})
+
+
+def _queue_pending_action(label: str, action_fn) -> str:
+    """Queue a confirmation-gated action so web UI / Open WebUI users can reply confirm or cancel."""
+    global _PENDING_ACTION
+    with _PENDING_LOCK:
+        _PENDING_ACTION = {"label": label, "fn": action_fn, "ts": _time.time()}
+    return "Reply `confirm` (or `yes`) to proceed, or `cancel` to abort. (Expires in 5 minutes.)"
+
+
+def _handle_pending_action(text: str) -> str | None:
+    """Execute or cancel a queued web confirmation action if the user replies confirm/cancel."""
+    global _PENDING_ACTION
+    low = (text or "").strip().lower().rstrip(".!")
+    if low not in _CONFIRM_WORDS and low not in _CANCEL_WORDS:
+        return None
+    with _PENDING_LOCK:
+        pending = _PENDING_ACTION
+        if pending is None:
+            return None
+        _PENDING_ACTION = None
+    if (_time.time() - pending["ts"]) > _PENDING_TTL_SEC:
+        return f"Pending action expired ({pending['label']}). Please ask again if you still want to run it."
+    if low in _CANCEL_WORDS:
+        return f"Cancelled: {pending['label']}."
+    try:
+        return str(pending["fn"]())
+    except Exception as e:
+        return f"Failed to execute confirmed action ({pending['label']}): {e}"
 
 LAST_EMAILS: list[dict] = []
 LAST_EVENTS: list[dict] = []
@@ -122,6 +163,38 @@ def _clean_reply(text: str) -> str:
     return text
 
 
+def _try_cloud_llm(prompt: str, system: str, messages: list[dict], preferred: str = "") -> str | None:
+    """Call Gemini or Claude directly via jarvis_router without recursing back into :8095."""
+    has_gemini = bool(get_env("GEMINI_API_KEY") or get_env("GOOGLE_API_KEY"))
+    has_claude = bool(get_env("ANTHROPIC_API_KEY"))
+    order = []
+    if preferred == "gemini" and has_gemini:
+        order.append("gemini")
+    elif preferred == "claude" and has_claude:
+        order.append("claude")
+    else:
+        if has_gemini:
+            order.append("gemini")
+        if has_claude:
+            order.append("claude")
+    if not order:
+        return None
+    import jarvis_router
+
+    clean_prompt = re.sub(r"^@(gemini|claude|local)\s+", "", prompt.strip(), flags=re.IGNORECASE)
+    for provider in order:
+        try:
+            if provider == "gemini":
+                res = jarvis_router._call_gemini(clean_prompt, system=system, messages=messages)
+            else:
+                res = jarvis_router._call_claude(clean_prompt, system=system, messages=messages)
+            if res.get("ok") and res.get("reply"):
+                return _clean_reply(res["reply"])
+        except Exception as exc:
+            _log.warning("Cloud provider %s failed: %s", provider, exc)
+    return None
+
+
 def ask_llm(
     system: str,
     user: str,
@@ -140,15 +213,34 @@ def ask_llm(
         messages.extend(CHAT_HISTORY[-6:])
     messages.append({"role": "user", "content": user})
 
+    low_user = (user or "").lstrip().lower()
+    if low_user.startswith("@gemini"):
+        cloud = _try_cloud_llm(user, sys_prompt, messages, preferred="gemini")
+        if cloud:
+            return cloud
+    elif low_user.startswith("@claude"):
+        cloud = _try_cloud_llm(user, sys_prompt, messages, preferred="claude")
+        if cloud:
+            return cloud
+
+    llm_url = get_env("LLM_URL", LLM_URL).rstrip("/")
+    model_name = get_env("LLAMA_MODEL", "").strip() or "local"
     body = {
-        "model": "local",
+        "model": model_name,
         "messages": messages,
         "temperature": temperature,
         "max_tokens": max_tokens,
         "chat_template_kwargs": {"enable_thinking": False},
     }
-    r = requests.post(f"{LLM_URL}/chat/completions", json=body, timeout=120)
-    r.raise_for_status()
+    try:
+        r = requests.post(f"{llm_url}/chat/completions", json=body, timeout=120)
+        r.raise_for_status()
+    except requests.exceptions.RequestException:
+        if not low_user.startswith("@local"):
+            cloud = _try_cloud_llm(user, sys_prompt, messages)
+            if cloud:
+                return cloud
+        raise
     choices = r.json().get("choices") or []
     if not choices:
         return "I drew a blank on that one. Try rephrasing."
@@ -524,37 +616,41 @@ def handle_calendar(text: str) -> str:
             print(f"Invite:   {', '.join(attendees)}")
         print("--------------------")
 
+        def _do_create() -> str:
+            global LAST_EVENTS
+            try:
+                created_list = []
+                for s in slots:
+                    ev = create_event(
+                        summary=summary,
+                        start_iso=s["start_iso"],
+                        end_iso=s["end_iso"],
+                        description=description,
+                        location=location,
+                        attendee_emails=attendees,
+                        recurrence=[s["recurrence"]] if s["recurrence"] else None,
+                    )
+                    created_list.append(ev)
+                LAST_EVENTS = list_events(max_results=12)
+                if len(created_list) == 1:
+                    return f"Added to calendar: {created_list[0]['summary']} ({created_list[0]['when']})."
+                whens = "; ".join(c["when"] for c in created_list)
+                return f"Added {len(created_list)} recurring slots for {summary}: {whens}."
+            except Exception as e:
+                return f"Failed to add event: {e}"
+
         if CONFIRM_CALENDAR:
             if not INTERACTIVE_CLI:
                 slot_desc = "; ".join(s["start_iso"] for s in slots)
+                hint = _queue_pending_action(f"add calendar event '{summary}'", _do_create)
                 return (
-                    f"Drafted calendar event (confirmation required in headless mode):\n"
-                    f"- Title: {summary}\n- When: {slot_desc}\n"
-                    "Confirm in CLI or set `CONFIRM_CALENDAR=false` in `.env` to auto-apply."
+                    f"**Drafted calendar event** (awaiting confirmation):\n"
+                    f"- Title: {summary}\n- When: {slot_desc}\n\n{hint}"
                 )
             if _cli_input("Add to Google Calendar? (y/n): ").strip().lower() != "y":
                 return "Event cancelled."
 
-        try:
-            created_list = []
-            for s in slots:
-                ev = create_event(
-                    summary=summary,
-                    start_iso=s["start_iso"],
-                    end_iso=s["end_iso"],
-                    description=description,
-                    location=location,
-                    attendee_emails=attendees,
-                    recurrence=[s["recurrence"]] if s["recurrence"] else None,
-                )
-                created_list.append(ev)
-            LAST_EVENTS = list_events(max_results=12)
-            if len(created_list) == 1:
-                return f"Added to calendar: {created_list[0]['summary']} ({created_list[0]['when']})."
-            whens = "; ".join(c["when"] for c in created_list)
-            return f"Added {len(created_list)} recurring slots for {summary}: {whens}."
-        except Exception as e:
-            return f"Failed to add event: {e}"
+        return _do_create()
 
     if action == "update":
         target = _resolve_target_event(
@@ -587,28 +683,30 @@ def handle_calendar(text: str) -> str:
             print(f"Location:  {new_loc}")
         print("-----------------------")
 
+        def _do_update() -> str:
+            global LAST_EVENTS
+            try:
+                updated = update_event(
+                    event_id=target["id"],
+                    summary=new_summary,
+                    start_iso=new_start,
+                    end_iso=new_end,
+                    description=new_desc,
+                    location=new_loc,
+                )
+                LAST_EVENTS = list_events(max_results=12)
+                return f"Updated: {updated['summary']} ({updated['when']})."
+            except Exception as e:
+                return f"Failed to update event: {e}"
+
         if CONFIRM_CALENDAR:
             if not INTERACTIVE_CLI:
-                return (
-                    f"Prepared update for '{target['summary']}' (confirmation required in headless mode). "
-                    "Confirm in CLI or set `CONFIRM_CALENDAR=false` in `.env` to auto-apply."
-                )
+                hint = _queue_pending_action(f"update calendar event '{target['summary']}'", _do_update)
+                return f"**Prepared update** for '{target['summary']}' (awaiting confirmation).\n\n{hint}"
             if _cli_input("Update this event? (y/n): ").strip().lower() != "y":
                 return "Update cancelled."
 
-        try:
-            updated = update_event(
-                event_id=target["id"],
-                summary=new_summary,
-                start_iso=new_start,
-                end_iso=new_end,
-                description=new_desc,
-                location=new_loc,
-            )
-            LAST_EVENTS = list_events(max_results=12)
-            return f"Updated: {updated['summary']} ({updated['when']})."
-        except Exception as e:
-            return f"Failed to update event: {e}"
+        return _do_update()
 
     if action == "delete":
         target = _resolve_target_event(
@@ -624,21 +722,26 @@ def handle_calendar(text: str) -> str:
         print(f"Event: {target['summary']} ({target['when']})")
         print("-----------------------")
 
+        def _do_delete() -> str:
+            global LAST_EVENTS
+            try:
+                delete_event(target["id"])
+                LAST_EVENTS = list_events(max_results=12)
+                return f"Removed '{target['summary']}' from your calendar."
+            except Exception as e:
+                return f"Failed to delete event: {e}"
+
         if CONFIRM_CALENDAR:
             if not INTERACTIVE_CLI:
+                hint = _queue_pending_action(f"delete calendar event '{target['summary']}'", _do_delete)
                 return (
-                    f"Prepared deletion of '{target['summary']}' ({target['when']}) — confirmation required in headless mode. "
-                    "Confirm in CLI or set `CONFIRM_CALENDAR=false` in `.env` to auto-apply."
+                    f"**Prepared deletion** of '{target['summary']}' ({target['when']}) — awaiting confirmation.\n\n"
+                    f"{hint}"
                 )
             if _cli_input("Delete this event from Google Calendar? (y/n): ").strip().lower() != "y":
                 return "Deletion cancelled."
 
-        try:
-            delete_event(target["id"])
-            LAST_EVENTS = list_events(max_results=12)
-            return f"Removed '{target['summary']}' from your calendar."
-        except Exception as e:
-            return f"Failed to delete event: {e}"
+        return _do_delete()
 
     return "Tell me whether you want to check, add, reschedule, or cancel a calendar event."
 
@@ -964,21 +1067,24 @@ def handle_email_reply(text: str) -> str:
 
     subj = target["subject"] if target["subject"].lower().startswith("re:") else f"Re: {target['subject']}"
     print(f"\n--- GMAIL REPLY ---\nTo: {target['reply_email']}\nSubject: {subj}\n\n{reply_body}\n-------------------")
+    def _do_reply() -> str:
+        try:
+            reply_to_email(target, reply_body)
+            return f"Reply sent to {target['sender_name']} ({target['reply_email']})."
+        except Exception as e:
+            return f"Failed to send reply: {e}"
+
     if CONFIRM_EMAIL:
         if not INTERACTIVE_CLI:
+            hint = _queue_pending_action(f"send email reply to {target['reply_email']}", _do_reply)
             return (
-                f"**Drafted Reply** (confirmation required in headless mode):\n"
-                f"**To:** {target['reply_email']}\n**Subject:** {subj}\n\n{reply_body}\n\n"
-                "_(Confirm in CLI or set `CONFIRM_EMAIL=false` in `.env` to auto-send.)_"
+                f"**Drafted Reply** (awaiting confirmation):\n"
+                f"**To:** {target['reply_email']}\n**Subject:** {subj}\n\n{reply_body}\n\n{hint}"
             )
         if _cli_input("Send this reply now? (y/n): ").strip().lower() != "y":
             return "Reply cancelled."
 
-    try:
-        reply_to_email(target, reply_body)
-        return f"Reply sent to {target['sender_name']} ({target['reply_email']})."
-    except Exception as e:
-        return f"Failed to send reply: {e}"
+    return _do_reply()
 
 
 def handle_email_send(text: str) -> str:
@@ -1012,23 +1118,27 @@ def handle_email_send(text: str) -> str:
     subj = (data.get("subject") or "").strip()
     body = (data.get("body") or "").strip()
     print(f"\n--- GMAIL SEND ---\nTo: {to}\nSubject: {subj}\n\n{body}\n------------------")
+
+    def _do_send() -> str:
+        try:
+            send_email(to, subj, body)
+            if chosen:
+                record_usage(chosen["id"])
+            return f"Email sent to {to}."
+        except Exception as e:
+            return f"Failed to send email: {e}"
+
     if CONFIRM_EMAIL:
         if not INTERACTIVE_CLI:
+            hint = _queue_pending_action(f"send email to {to}", _do_send)
             return (
-                f"**Drafted Email** (confirmation required in headless mode):\n"
-                f"**To:** {to}\n**Subject:** {subj}\n\n{body}\n\n"
-                "_(Confirm in CLI or set `CONFIRM_EMAIL=false` in `.env` to auto-send.)_"
+                f"**Drafted Email** (awaiting confirmation):\n"
+                f"**To:** {to}\n**Subject:** {subj}\n\n{body}\n\n{hint}"
             )
         if _cli_input("Send this email now via Gmail? (y/n): ").strip().lower() != "y":
             return "Email cancelled."
 
-    try:
-        send_email(to, subj, body)
-        if chosen:
-            record_usage(chosen["id"])
-        return f"Email sent to {to}."
-    except Exception as e:
-        return f"Failed to send email: {e}"
+    return _do_send()
 
 
 def handle_email(text: str) -> str:
@@ -1131,24 +1241,27 @@ def handle_whatsapp(text: str) -> str:
         return f"Opened chat with {label} (no message text was provided)."
 
     print(f"\n--- WHATSAPP ---\nTo: {label} ({phone})\nMessage: {msg}\n----------------")
+    def _do_wa_send() -> str:
+        sent, status = _send_whatsapp_desktop(phone, msg)
+        if sent:
+            if chosen:
+                record_usage(chosen["id"])
+            return f"Sent to {label}."
+        if status == "DRAFT_NOT_LOADED":
+            return f"Opened WhatsApp for {label} ({phone}), but the draft never finished loading - check if that number is on WhatsApp."
+        return f"Opened WhatsApp draft for {label} ({phone}), status: {status}."
+
     if CONFIRM_WHATSAPP:
         if not INTERACTIVE_CLI:
+            hint = _queue_pending_action(f"send WhatsApp message to {label}", _do_wa_send)
             return (
-                f"**Drafted WhatsApp Message** (confirmation required in headless mode):\n"
-                f"**To:** {label} ({phone})\n**Message:** {msg}\n\n"
-                "_(Confirm in CLI or set `CONFIRM_WHATSAPP=false` in `.env` to auto-send.)_"
+                f"**Drafted WhatsApp Message** (awaiting confirmation):\n"
+                f"**To:** {label} ({phone})\n**Message:** {msg}\n\n{hint}"
             )
         if _cli_input("Send now? (y/n): ").strip().lower() != "y":
             return "Message cancelled."
 
-    sent, status = _send_whatsapp_desktop(phone, msg)
-    if sent:
-        if chosen:
-            record_usage(chosen["id"])
-        return f"Sent to {label}."
-    if status == "DRAFT_NOT_LOADED":
-        return f"Opened WhatsApp for {label} ({phone}), but the draft never finished loading - check if that number is on WhatsApp."
-    return f"Opened chat with {label} with the draft ready, but WhatsApp did not send it ({status}) - press Enter in WhatsApp."
+    return _do_wa_send()
 
 
 def handle_search(text: str) -> str:
@@ -1727,6 +1840,12 @@ def handle(text: str, images: list[str] | None = None) -> str:
             _remember_turn(text, pending_reply)
             return pending_reply
 
+    pending_action_reply = _handle_pending_action(text)
+    if pending_action_reply is not None:
+        _log.info("intent=pending_action_confirm")
+        _remember_turn(text, pending_action_reply)
+        return pending_action_reply
+
     if re.match(r"^(?:clear|reset|wipe)\s+(?:the\s+|my\s+)?(?:chat\s+history|conversation\s+history|session\s+history)$", low):
         CHAT_HISTORY.clear()
         deleted = clear_chat_history()
@@ -1806,8 +1925,12 @@ def handle(text: str, images: list[str] | None = None) -> str:
         _remember_turn(text, reply, extract_facts=True)
         return reply
 
-    intent, conf = route(text)
-    _log.info("[FRIDA] intent=%s (conf=%.2f)", intent, conf)
+    try:
+        intent, conf = route(text)
+        _log.info("[FRIDA] intent=%s (conf=%.2f)", intent, conf)
+    except (ImportError, ModuleNotFoundError) as exc:
+        _log.info("[FRIDA] optional ML deps unavailable (%s); defaulting to chat.", exc)
+        intent, conf = "chat", 0.0
 
     has_mail_cue = bool(re.search(r"\b(gmail|e-?mail|inbox|mail|mails|unread|subject|sent|reply)\b", low))
     if intent == "inbox" and has_mail_cue:

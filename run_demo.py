@@ -248,7 +248,7 @@ def make_demo_reply(prompt: str) -> str:
         return (
             "[DEMO • live telemetry]\n"
             "Showing simulated host metrics so anyone can explore the HUD without installing dependencies. "
-            "Run Setup-Jarvis.bat (or `python setup.py`) to connect your real machine."
+            "Run Setup-Jarvis.bat (or `python setup_wizard.py`) to connect your real machine."
         )
     if "youtube" in low:
         return (
