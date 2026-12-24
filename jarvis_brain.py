@@ -269,7 +269,15 @@ def _select_contact(query_name: str, full_text: str, require_phone: bool = True)
 
 
 
+def _is_study_question(text: str) -> bool:
+    low = text.lower()
+    asking = re.match(r"\s*(can you )?(explain|define|why|how (do|does)|what is an? )", low)
+    return bool(asking) and not re.search(r"\bmy\b", low)
+
+
 def _is_calendar_request(text: str) -> bool:
+    if _is_study_question(text):
+        return False
     low = text.lower()
     if low.startswith(("send whatsapp", "whatsapp ", "send gmail", "check gmail", "read email", "check email")):
         return False
@@ -1594,6 +1602,8 @@ def _yt_search_videos(query: str, max_results: int = 5, order: str = "relevance"
 
 
 def _is_youtube_request(text: str) -> bool:
+    if _is_study_question(text):
+        return False
     low = text.lower().strip()
     if re.search(r"\b(?:remember|email|gmail|inbox|calendar|whatsapp)\b", low):
         return False
