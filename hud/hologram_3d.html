@@ -368,14 +368,14 @@
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 120);
-    camera.position.set(0.4, 4.0, 8.0);
+    camera.position.set(0.6, 4.6, 10.6);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.minDistance = 2.0;
     controls.maxDistance = 18.0;
-    controls.target.set(0, 1.65, 0);
+    controls.target.set(0, 2.0, 0);
 
     scene.add(new THREE.AmbientLight(0x88eeff, 0.65));
     const keyLight = new THREE.DirectionalLight(0x38f3ff, 2.0);

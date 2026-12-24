@@ -123,6 +123,7 @@ def _call_local(prompt: str, system: str = "", messages: Optional[List[dict]] = 
 
     api_base = get_env("JARVIS_API_BASE", "http://127.0.0.1:8095").rstrip("/")
     llama_base = get_env("LLAMA_API_BASE", "http://127.0.0.1:8080").rstrip("/")
+    local_model = get_env("LLAMA_MODEL", "").strip() or "local"
     msg_list = list(messages or [])
     if not msg_list:
         if system:
@@ -132,7 +133,7 @@ def _call_local(prompt: str, system: str = "", messages: Optional[List[dict]] = 
     last_err = None
     for endpoint, model_name in (
         (f"{api_base}/v1/chat/completions", "jarvis-local"),
-        (f"{llama_base}/v1/chat/completions", "local"),
+        (f"{llama_base}/v1/chat/completions", local_model),
     ):
         try:
             res = _http_post_json(
