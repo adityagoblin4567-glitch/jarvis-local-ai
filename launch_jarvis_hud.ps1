@@ -46,7 +46,7 @@ public class WinFocus {
 "@
 
     $existingHud = Get-Process -ErrorAction SilentlyContinue | Where-Object {
-        $_.MainWindowHandle -ne 0 -and $_.ProcessName -match "^(brave|msedge|chrome)$" -and $_.MainWindowTitle -match "J\.?A\.?R\.?V\.?I\.?S|HOLOGRAM"
+        $_.MainWindowHandle -ne 0 -and $_.ProcessName -match "^(brave|msedge|chrome)$" -and $_.MainWindowTitle -match "J\.?A\.?R\.?V\.?I\.?S\s*//\s*(HOLOGRAM WORKSPACE|3D HOLOGRAM CO-PILOT)"
     } | Select-Object -First 1
 
     if ($existingHud) {
