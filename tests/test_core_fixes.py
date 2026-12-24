@@ -290,3 +290,16 @@ def test_no_hardcoded_hp_user_paths():
         if "users\\hp" in text or "users/hp" in text:
             offenders.append(path.name)
     assert offenders == []
+
+
+def test_hud_launcher_regex_only_matches_real_hud_windows():
+    import re
+
+    ps1 = (Path(__file__).resolve().parent.parent / "launch_jarvis_hud.ps1").read_text(encoding="utf-8")
+    m = re.search(r'-match "([^"]+)"\s*\n\s*\}\s*\|\s*Select-Object', ps1)
+    assert m is not None
+    pat = re.compile(m.group(1), re.IGNORECASE)
+    assert pat.search("JARVIS // HOLOGRAM WORKSPACE")
+    assert pat.search("JARVIS // 3D HOLOGRAM CO-PILOT WORKBENCH")
+    assert not pat.search("Review GitHub repository and suggest improvements - jarvis-local-ai - Antigravity - Brave")
+    assert not pat.search("adityagoblin4567-glitch/jarvis-local-ai - GitHub - Chrome")
