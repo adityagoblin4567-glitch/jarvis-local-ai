@@ -4,10 +4,14 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![Platform Windows 11](https://img.shields.io/badge/platform-Windows%2011-0078D6)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Agensi Skill](https://img.shields.io/badge/Agensi-Hybrid%20GraphRAG%20Memory-7C3AED)](https://www.agensi.io/skills/hybrid-graphrag-memory)
 
 A local-first Windows 11 AI assistant that pairs **Ollama**, **llama.cpp** (`MiniCPM-o 4.5`), or optional **Gemini / Claude** API keys with **Hybrid Vector + Neo4j GraphRAG memory**, Gmail/Calendar/OBS/YouTube/PC automation, an OpenAI-compatible bridge for **Open WebUI**, and an interactive **3D Hologram HUD**.
 
 Built so prompts, memories, and desktop actions stay private on your machine by default — and now includes a **zero-setup Demo Mode** so anyone can explore the HUD in 10 seconds with zero GPUs, API keys, or `pip install`.
+
+> **Just want the memory layer for Claude Code, Cursor, or Codex?**
+> The standalone, cross-platform [**Hybrid GraphRAG Memory** agent skill](https://www.agensi.io/skills/hybrid-graphrag-memory) (SQLite WAL + optional `fastembed` ONNX vectors + optional Neo4j 2-hop GraphRAG, zero API keys required) is live on Agensi.
 
 ---
 
