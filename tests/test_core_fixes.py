@@ -309,3 +309,30 @@ def test_jarvis_pdf_guards_optional_pymupdf_import():
     src = (Path(__file__).resolve().parent.parent / "jarvis_pdf.py").read_text(encoding="utf-8")
     assert "except ImportError:\n    fitz = None" in src
     assert "def _require_fitz()" in src
+
+
+def test_recorder_sets_dedicated_recordings_dir_before_start(tmp_path: Path, monkeypatch):
+    from unittest.mock import patch
+
+    rec_dir = tmp_path / "obs_recordings"
+    monkeypatch.setenv("OBS_RECORDINGS_DIR", str(rec_dir))
+    calls = []
+
+    class FakeOBS:
+        def set_record_directory(self, path):
+            calls.append(("set_dir", path))
+
+        def get_record_status(self):
+            return SimpleNamespace(output_active=False)
+
+        def start_record(self):
+            calls.append(("start", True))
+
+    with patch.object(jarvis_recorder, "_obs_client", return_value=FakeOBS()):
+        res = jarvis_recorder.start_recording()
+
+    assert res["ok"] is True
+    assert rec_dir.exists()
+    assert res["recordings_dir"] == str(rec_dir.resolve())
+    assert calls[0] == ("set_dir", str(rec_dir.resolve()))
+    assert calls[1] == ("start", True)
