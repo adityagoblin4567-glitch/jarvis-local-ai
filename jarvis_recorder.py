@@ -31,7 +31,28 @@ def _obs_client():
     return obs.ReqClient(host=host, port=port, password=pw, timeout=4)
 
 
+def get_recordings_dir() -> Path:
+    """Return the dedicated OBS recordings folder (created automatically if missing)."""
+    raw = get_env("OBS_RECORDINGS_DIR", "").strip()
+    target = Path(raw).expanduser() if raw else (JARVIS_DIR / "recordings")
+    target = target.resolve()
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def ensure_record_directory(cl=None) -> dict:
+    """Create the recordings folder and point OBS Studio to save all recordings there."""
+    target = str(get_recordings_dir())
+    try:
+        client = cl or _obs_client()
+        client.set_record_directory(target)
+        return {"ok": True, "recordings_dir": target}
+    except Exception as e:
+        return {"ok": False, "recordings_dir": target, "error": str(e)}
+
+
 def get_status() -> dict:
+    rec_dir = str(get_recordings_dir())
     out = {
         "ok": True,
         "obs_online": False,
@@ -40,6 +61,7 @@ def get_status() -> dict:
         "ffmpeg_available": bool(shutil.which("ffmpeg")),
         "auto_watch": _STATE["auto_recording"],
         "game_active": _STATE["game_active"],
+        "recordings_dir": rec_dir,
         "last_file": _STATE["last_file"],
     }
     try:
@@ -49,6 +71,11 @@ def get_status() -> dict:
         out["obs_online"] = True
         out["obs_version"] = getattr(ver, "obs_version", "")
         out["recording"] = bool(getattr(rec, "output_active", False))
+        try:
+            rd = cl.get_record_directory()
+            out["obs_record_dir"] = getattr(rd, "record_directory", "")
+        except Exception:
+            pass
         try:
             rb = cl.get_replay_buffer_status()
             out["replay_buffer"] = bool(getattr(rb, "output_active", False))
@@ -65,11 +92,12 @@ def get_status() -> dict:
 def start_recording() -> dict:
     try:
         cl = _obs_client()
+        rec_dir = ensure_record_directory(cl).get("recordings_dir")
         st = cl.get_record_status()
         if getattr(st, "output_active", False):
-            return {"ok": True, "already_recording": True}
+            return {"ok": True, "already_recording": True, "recordings_dir": rec_dir}
         cl.start_record()
-        return {"ok": True, "recording": True}
+        return {"ok": True, "recording": True, "recordings_dir": rec_dir}
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
@@ -89,8 +117,9 @@ def stop_recording() -> dict:
 def start_replay_buffer() -> dict:
     try:
         cl = _obs_client()
+        rec_dir = ensure_record_directory(cl).get("recordings_dir")
         cl.start_replay_buffer()
-        return {"ok": True, "replay_buffer": True}
+        return {"ok": True, "replay_buffer": True, "recordings_dir": rec_dir}
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
