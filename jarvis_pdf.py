@@ -10,9 +10,18 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-import pymupdf as fitz
+try:
+    import pymupdf as fitz
+except ImportError:
+    fitz = None
 import requests
 from PIL import Image
+
+
+def _require_fitz():
+    if fitz is None:
+        raise RuntimeError("PDF rendering requires optional package 'pymupdf'. Install it with: pip install pymupdf")
+    return fitz
 
 from jarvis_pc import INDEX_DB, _human_size
 from jarvis_vision import _pil_to_data_url, ask_vision_llm
@@ -341,7 +350,7 @@ def _extract_pages(path: str) -> list[str]:
         return _DOC_CACHE[key]
 
     pages: list[str] = []
-    with fitz.open(norm) as doc:
+    with _require_fitz().open(norm) as doc:
         for page in doc:
             txt = page.get_text("text") or ""
             txt = re.sub(r"[ \t]+", " ", txt)
@@ -356,7 +365,7 @@ def _extract_pages(path: str) -> list[str]:
 
 def _render_pages_for_vision(path: str, page_nums_1based: list[int], dpi: int = 110) -> list[str]:
     urls: list[str] = []
-    with fitz.open(path) as doc:
+    with _require_fitz().open(path) as doc:
         total = len(doc)
         for pno in page_nums_1based[:2]:
             if 1 <= pno <= total:
@@ -624,7 +633,7 @@ def handle_pdf_request(text: str, last_files: list[dict] | None = None) -> str:
 
     # Check total pages quickly
     try:
-        with fitz.open(path) as doc:
+        with _require_fitz().open(path) as doc:
             total_pages = len(doc)
     except Exception as e:
         return f"Found `{name}`, but could not open it as a valid PDF: {e}"

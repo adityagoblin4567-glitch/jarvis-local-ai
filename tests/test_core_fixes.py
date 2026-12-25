@@ -303,3 +303,9 @@ def test_hud_launcher_regex_only_matches_real_hud_windows():
     assert pat.search("JARVIS // 3D HOLOGRAM CO-PILOT WORKBENCH")
     assert not pat.search("Review GitHub repository and suggest improvements - jarvis-local-ai - Antigravity - Brave")
     assert not pat.search("adityagoblin4567-glitch/jarvis-local-ai - GitHub - Chrome")
+
+
+def test_jarvis_pdf_guards_optional_pymupdf_import():
+    src = (Path(__file__).resolve().parent.parent / "jarvis_pdf.py").read_text(encoding="utf-8")
+    assert "except ImportError:\n    fitz = None" in src
+    assert "def _require_fitz()" in src
