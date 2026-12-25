@@ -328,7 +328,10 @@ def test_recorder_sets_dedicated_recordings_dir_before_start(tmp_path: Path, mon
         def start_record(self):
             calls.append(("start", True))
 
-    with patch.object(jarvis_recorder, "_obs_client", return_value=FakeOBS()):
+    with (
+        patch.object(jarvis_recorder, "_obs_client", return_value=FakeOBS()),
+        patch.object(jarvis_recorder, "_ensure_obs_running", return_value=True),
+    ):
         res = jarvis_recorder.start_recording()
 
     assert res["ok"] is True
@@ -336,3 +339,33 @@ def test_recorder_sets_dedicated_recordings_dir_before_start(tmp_path: Path, mon
     assert res["recordings_dir"] == str(rec_dir.resolve())
     assert calls[0] == ("set_dir", str(rec_dir.resolve()))
     assert calls[1] == ("start", True)
+
+
+def test_ensure_obs_running_auto_launches_when_offline(tmp_path: Path, monkeypatch):
+    from unittest.mock import MagicMock, patch
+
+    fake_obs_exe = tmp_path / "obs64.exe"
+    fake_obs_exe.write_bytes(b"")
+    monkeypatch.setenv("OBS_AUTO_LAUNCH", "true")
+    monkeypatch.setenv("OBS_PATH", str(fake_obs_exe))
+
+    attempts = {"n": 0}
+
+    def fake_client():
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise ConnectionRefusedError("offline")
+        return SimpleNamespace(get_version=lambda: SimpleNamespace(obs_version="31.0.0"))
+
+    fake_popen = MagicMock()
+    with (
+        patch.object(jarvis_recorder, "_obs_client", side_effect=fake_client),
+        patch.object(jarvis_recorder.subprocess, "Popen", fake_popen),
+        patch.object(jarvis_recorder.time, "sleep", lambda _: None),
+    ):
+        assert jarvis_recorder._ensure_obs_running(wait_sec=5.0) is True
+
+    fake_popen.assert_called_once()
+    cmd = fake_popen.call_args.args[0]
+    assert cmd[0] == str(fake_obs_exe)
+    assert "--minimize-to-tray" in cmd
