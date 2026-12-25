@@ -1928,8 +1928,8 @@ def handle(text: str, images: list[str] | None = None) -> str:
     try:
         intent, conf = route(text)
         _log.info("[FRIDA] intent=%s (conf=%.2f)", intent, conf)
-    except (ImportError, ModuleNotFoundError) as exc:
-        _log.info("[FRIDA] optional ML deps unavailable (%s); defaulting to chat.", exc)
+    except (ImportError, ModuleNotFoundError, ValueError) as exc:
+        _log.warning("[FRIDA] router unavailable (%s); defaulting to chat.", exc)
         intent, conf = "chat", 0.0
 
     has_mail_cue = bool(re.search(r"\b(gmail|e-?mail|inbox|mail|mails|unread|subject|sent|reply)\b", low))

@@ -1,5 +1,6 @@
-import os
 import threading
+
+from jarvis_config import get_env
 
 MODEL_ID = "ai-forever/FRIDA-Decisions-V2-1.8B"
 _decide = None
@@ -7,8 +8,8 @@ _LOCK = threading.Lock()
 
 
 def _get_device():
-    env_dev = os.getenv("FRIDA_DEVICE")
-    if env_dev is not None:
+    env_dev = get_env("FRIDA_DEVICE", "").strip()
+    if env_dev:
         return int(env_dev) if env_dev.isdigit() else env_dev
     import torch
 
@@ -24,14 +25,14 @@ def get_pipeline():
             from transformers import pipeline
 
             dev = _get_device()
-            trust = os.getenv("FRIDA_TRUST_REMOTE_CODE", "false").lower() in ("1", "true", "yes")
+            trust = get_env("FRIDA_TRUST_REMOTE_CODE", "false").strip().lower() in ("1", "true", "yes")
             kwargs = {
                 "model": MODEL_ID,
                 "trust_remote_code": trust,
                 "dtype": "auto",
                 "device": dev,
             }
-            rev = os.getenv("FRIDA_REVISION", "").strip()
+            rev = get_env("FRIDA_REVISION", "").strip()
             if rev:
                 kwargs["revision"] = rev
             print(f"[FRIDA] Loading {MODEL_ID} on device={dev} (trust_remote_code={trust})...")

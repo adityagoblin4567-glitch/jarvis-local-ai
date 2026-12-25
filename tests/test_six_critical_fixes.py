@@ -24,15 +24,15 @@ def test_decider_imports_without_torch_and_defaults_trust_remote_code_false():
             top_imports.append(node.module)
     assert "torch" not in top_imports
     assert "transformers" not in top_imports
-    assert 'os.getenv("FRIDA_TRUST_REMOTE_CODE", "false")' in src
-    assert 'os.getenv("FRIDA_TRUST_REMOTE_CODE", "true")' not in src
+    assert 'get_env("FRIDA_TRUST_REMOTE_CODE", "false")' in src
+    assert 'get_env("FRIDA_TRUST_REMOTE_CODE", "true")' not in src
     assert decider.MODEL_ID
 
 
 def test_jarvis_brain_guards_optional_ml_imports():
     src = (ROOT / "jarvis_brain.py").read_text(encoding="utf-8")
     assert "except ImportError:\n    hf_logging = None" in src
-    assert "except (ImportError, ModuleNotFoundError)" in src
+    assert "except (ImportError, ModuleNotFoundError, ValueError)" in src
 
 
 def test_jarvis_brain_no_hardcoded_local_model_or_disable_safety_hints():
