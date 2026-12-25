@@ -46,13 +46,47 @@ def _find_obs_executable() -> Optional[Path]:
     return Path(found) if found else None
 
 
+def _is_obs_process_running() -> bool:
+    """Return True if an OBS Studio process is already running (avoids duplicate-instance popup)."""
+    try:
+        import psutil
+        for proc in psutil.process_iter(["name"]):
+            name = (proc.info.get("name") or "").lower()
+            if name in {"obs64.exe", "obs32.exe", "obs.exe", "obs"}:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _obs_offline_error() -> str:
+    if _is_obs_process_running():
+        return (
+            "OBS is already running, but WebSocket (:4455) is unreachable. "
+            "In OBS: Tools -> WebSocket Server Settings -> Enable WebSocket server "
+            "and check OBS_PASSWORD in .env."
+        )
+    return "OBS WebSocket is offline and could not be auto-launched. Check OBS_PATH or open OBS Studio."
+
+
 def _ensure_obs_running(wait_sec: float = 20.0) -> bool:
-    """Return True if OBS WebSocket is reachable; auto-launch minimized if OBS_AUTO_LAUNCH is enabled."""
+    """Return True if OBS WebSocket is reachable; auto-launch minimized if not already running."""
     try:
         _obs_client().get_version()
         return True
     except Exception:
         pass
+    if _is_obs_process_running():
+        # OBS is already running (possibly still starting up or WebSocket disabled):
+        # wait briefly for WebSocket instead of spawning a second OBS instance.
+        deadline = time.time() + min(5.0, max(1.0, wait_sec))
+        while time.time() < deadline and not _WATCH_STOP.is_set():
+            try:
+                _obs_client().get_version()
+                return True
+            except Exception:
+                time.sleep(1.0)
+        return False
     if not get_bool("OBS_AUTO_LAUNCH", True):
         return False
     exe = _find_obs_executable()
@@ -138,7 +172,7 @@ def get_status() -> dict:
 def start_recording() -> dict:
     try:
         if not _ensure_obs_running():
-            return {"ok": False, "error": "OBS WebSocket is offline and could not be auto-launched. Check OBS_PATH or open OBS Studio."}
+            return {"ok": False, "error": _obs_offline_error()}
         cl = _obs_client()
         rec_dir = ensure_record_directory(cl).get("recordings_dir")
         st = cl.get_record_status()
@@ -165,7 +199,7 @@ def stop_recording() -> dict:
 def start_replay_buffer() -> dict:
     try:
         if not _ensure_obs_running():
-            return {"ok": False, "error": "OBS WebSocket is offline and could not be auto-launched. Check OBS_PATH or open OBS Studio."}
+            return {"ok": False, "error": _obs_offline_error()}
         cl = _obs_client()
         rec_dir = ensure_record_directory(cl).get("recordings_dir")
         cl.start_replay_buffer()
