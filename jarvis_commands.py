@@ -386,7 +386,33 @@ def try_execute(prompt: str, provider: str = "auto") -> Dict[str, Any]:
         except Exception as e:
             res = _reply(False, f"WhatsApp media error: {e}", "whatsapp_send_media")
 
-    # 2. WhatsApp Text Message
+    # 2. WhatsApp Call (must run before WhatsApp Text Message so "whatsapp call to X" isn't parsed as contact="call to")
+    if res is None:
+        wa_call = parse_whatsapp_call(t)
+        if wa_call is not None:
+            try:
+                import jarvis_whatsapp_call
+                from jarvis_config import get_bool
+                auto_call = get_bool("JARVIS_AUTO_CALL_WHATSAPP", False)
+                r = jarvis_whatsapp_call.place_call(
+                    contact_query=wa_call["contact"],
+                    video=wa_call["video"],
+                    dry_run=not auto_call,
+                )
+                sel = r.get("selected") or {}
+                cname = sel.get("name") or wa_call["contact"]
+                cphone = _fmt_phone(sel.get("phone") or "")
+                phone_tag = f" ({cphone})" if cphone else ""
+                kind = "video call" if wa_call["video"] else "voice call"
+                if r.get("ok"):
+                    verb = "Starting" if auto_call else "Prepared (dry run)"
+                    res = _reply(True, f"{verb} WhatsApp {kind} with {cname}{phone_tag}.", "whatsapp_call", data=r)
+                else:
+                    res = _reply(False, f"WhatsApp {kind} issue ({cname}): {r.get('error', 'Failed')}", "whatsapp_call", data=r)
+            except Exception as e:
+                res = _reply(False, f"WhatsApp call error: {e}", "whatsapp_call")
+
+    # 3. WhatsApp Text Message
     if res is None:
         wa_msg = parse_whatsapp_message(t)
         if wa_msg is not None:
@@ -419,32 +445,6 @@ def try_execute(prompt: str, provider: str = "auto") -> Dict[str, Any]:
                     res = _reply(False, f"WhatsApp message failed: {r.get('error', 'Unknown error')}", "whatsapp_send", data=r)
             except Exception as e:
                 res = _reply(False, f"WhatsApp message error: {e}", "whatsapp_send")
-
-    # 3. WhatsApp Call (defaults to dry_run unless JARVIS_AUTO_CALL_WHATSAPP=true)
-    if res is None:
-        wa_call = parse_whatsapp_call(t)
-        if wa_call is not None:
-            try:
-                import jarvis_whatsapp_call
-                from jarvis_config import get_bool
-                auto_call = get_bool("JARVIS_AUTO_CALL_WHATSAPP", False)
-                r = jarvis_whatsapp_call.place_call(
-                    contact_query=wa_call["contact"],
-                    video=wa_call["video"],
-                    dry_run=not auto_call,
-                )
-                sel = r.get("selected") or {}
-                cname = sel.get("name") or wa_call["contact"]
-                cphone = _fmt_phone(sel.get("phone") or "")
-                phone_tag = f" ({cphone})" if cphone else ""
-                kind = "video call" if wa_call["video"] else "voice call"
-                if r.get("ok"):
-                    verb = "Starting" if auto_call else "Prepared (dry run)"
-                    res = _reply(True, f"{verb} WhatsApp {kind} with {cname}{phone_tag}.", "whatsapp_call", data=r)
-                else:
-                    res = _reply(False, f"WhatsApp {kind} issue ({cname}): {r.get('error', 'Failed')}", "whatsapp_call", data=r)
-            except Exception as e:
-                res = _reply(False, f"WhatsApp call error: {e}", "whatsapp_call")
 
     # 4. Audio Volume (Master or Per-App)
     if res is None:

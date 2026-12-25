@@ -1432,6 +1432,12 @@
       openPdfs: () => openModuleDrawer('pdfs'),
       openModule: (m) => openModuleDrawer(m),
       openChat: openChatDrawer,
+      appendCommandReply(userText, botText, meta = 'JARVIS [CMD]') {
+        state.chatMessages.push({ role: 'user', text: userText, ts: nowTimeStr() });
+        state.chatMessages.push({ role: 'assistant', text: botText, meta, ts: nowTimeStr() });
+        openChatDrawer();
+        syncUI();
+      },
       applyGesture({ dx = 0, dy = 0, zoomDelta = 0, swipe = 0, locked } = {}) {
         if (typeof locked === 'boolean') state.locked = locked;
         if (state.locked) { syncUI(); return; }
@@ -2442,6 +2448,11 @@
   }
 
   function appendHudMessage(userText, botText) {
+    if (window.jarvisHUD && typeof window.jarvisHUD.appendCommandReply === 'function') {
+      window.jarvisHUD.appendCommandReply(userText, botText);
+      showCmdToast(botText.split('\n')[0], 5200);
+      return;
+    }
     const log = document.getElementById('chatLog')
       || document.getElementById('chatMessages')
       || document.getElementById('messages')
@@ -2642,18 +2653,24 @@
     const raw = (text || '').trim();
     if (!isLikelyCmd(raw)) return false;
     try {
-      const r = await fetch(UPG + '/hud/command', {
+      const resp = await fetch(UPG + '/hud/command', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: raw }),
-      }).then((x) => x.json());
+      });
+      const r = await resp.json();
       if (r && r.handled) {
         if (inputEl) inputEl.value = '';
         appendHudMessage(raw, r.answer || r.reply || 'Done.');
         if (r.ui_action) runUiAction(r.ui_action);
         return true;
       }
-    } catch {}
+      if (!resp.ok || (r && r.error)) {
+        showCmdToast('Command error: ' + ((r && r.error) || resp.status), 5200);
+      }
+    } catch (err) {
+      showCmdToast('Command failed: ' + (err && err.message ? err.message : String(err)), 5200);
+    }
     return false;
   }
 

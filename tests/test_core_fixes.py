@@ -155,6 +155,32 @@ def test_commands_whatsapp_safety_and_no_email_hijack(monkeypatch):
     assert jarvis_commands._fmt_phone("919876543210") == "+919876543210"
 
 
+def test_whatsapp_call_takes_priority_over_whatsapp_send():
+    from unittest.mock import patch
+
+    calls = []
+
+    def fake_place_call(contact_query, video=False, dry_run=True):
+        calls.append((contact_query, video, dry_run))
+        return {"ok": True, "selected": {"name": contact_query, "phone": ""}}
+
+    def fail_send_message(*args, **kwargs):
+        raise AssertionError("send_message should not be called for a WhatsApp call command")
+
+    with (
+        patch("jarvis_whatsapp_call.place_call", side_effect=fake_place_call),
+        patch("jarvis_whatsapp_call.send_message", side_effect=fail_send_message),
+    ):
+        r1 = jarvis_commands.try_execute("whatsapp call to mummy")
+        r2 = jarvis_commands.try_execute("whatsapp video call mummy")
+
+    assert r1["handled"] is True and r1["action"] == "whatsapp_call"
+    assert r2["handled"] is True and r2["action"] == "whatsapp_call"
+    assert calls[0][:2] == ("mummy", False)
+    assert calls[1][:2] == ("mummy", True)
+
+
+
 def test_audio_set_app_volume_rejects_tiny_query():
     res = jarvis_audio.set_app_volume("a", 50)
     assert res["ok"] is False
