@@ -360,6 +360,7 @@ def test_ensure_obs_running_auto_launches_when_offline(tmp_path: Path, monkeypat
     fake_popen = MagicMock()
     with (
         patch.object(jarvis_recorder, "_obs_client", side_effect=fake_client),
+        patch.object(jarvis_recorder, "_is_obs_process_running", return_value=False),
         patch.object(jarvis_recorder.subprocess, "Popen", fake_popen),
         patch.object(jarvis_recorder.time, "sleep", lambda _: None),
     ):
@@ -369,3 +370,22 @@ def test_ensure_obs_running_auto_launches_when_offline(tmp_path: Path, monkeypat
     cmd = fake_popen.call_args.args[0]
     assert cmd[0] == str(fake_obs_exe)
     assert "--minimize-to-tray" in cmd
+
+
+def test_ensure_obs_running_skips_launch_when_already_running():
+    from unittest.mock import MagicMock, patch
+
+    fake_popen = MagicMock()
+    with (
+        patch.object(jarvis_recorder, "_obs_client", side_effect=ConnectionRefusedError("offline")),
+        patch.object(jarvis_recorder, "_is_obs_process_running", return_value=True),
+        patch.object(jarvis_recorder.subprocess, "Popen", fake_popen),
+        patch.object(jarvis_recorder.time, "sleep", lambda _: None),
+    ):
+        res = jarvis_recorder.start_recording()
+
+    fake_popen.assert_not_called()
+    assert res["ok"] is False
+    assert "already running" in res["error"].lower()
+    assert "websocket" in res["error"].lower()
+
