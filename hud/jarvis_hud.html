@@ -1432,6 +1432,12 @@
       openPdfs: () => openModuleDrawer('pdfs'),
       openModule: (m) => openModuleDrawer(m),
       openChat: openChatDrawer,
+      appendCommandReply(userText, botText, meta = 'JARVIS [CMD]') {
+        state.chatMessages.push({ role: 'user', text: userText, ts: nowTimeStr() });
+        state.chatMessages.push({ role: 'assistant', text: botText, meta, ts: nowTimeStr() });
+        openChatDrawer();
+        syncUI();
+      },
       applyGesture({ dx = 0, dy = 0, zoomDelta = 0, swipe = 0, locked } = {}) {
         if (typeof locked === 'boolean') state.locked = locked;
         if (state.locked) { syncUI(); return; }
@@ -2442,6 +2448,11 @@
   }
 
   function appendHudMessage(userText, botText) {
+    if (window.jarvisHUD && typeof window.jarvisHUD.appendCommandReply === 'function') {
+      window.jarvisHUD.appendCommandReply(userText, botText);
+      showCmdToast(botText.split('\n')[0], 5200);
+      return;
+    }
     const log = document.getElementById('chatLog')
       || document.getElementById('chatMessages')
       || document.getElementById('messages')
