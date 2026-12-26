@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import time
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 _LAST_EXEC: Dict[str, Any] = {"key": "", "ts": 0.0, "result": None}
@@ -595,6 +596,56 @@ def try_execute(prompt: str, provider: str = "auto") -> Dict[str, Any]:
                 ui_action={"type": "ring_light", "mode": action_word},
             )
 
+    # 10. Staged Video Auto-Edit / AI Highlight Reel (uses clip uploaded via + FILE on Ask bar)
+    if res is None:
+        ve = parse_video_edit(t)
+        if ve is not None:
+            try:
+                import jarvis_whatsapp_call
+                staged = jarvis_whatsapp_call.get_staged_file() or {}
+                vpath = str(staged.get("path") or "")
+                vexts = {".mp4", ".mkv", ".mov", ".webm", ".avi"}
+                if not vpath or Path(vpath).suffix.lower() not in vexts or not Path(vpath).exists():
+                    res = _reply(
+                        False,
+                        'Attach a video clip with + FILE first, then say e.g. "make highlights" or "edit this as a short".',
+                        "video_edit",
+                    )
+                elif ve["highlight"]:
+                    import jarvis_highlight_editor
+                    r = jarvis_highlight_editor.create_highlight_reel(
+                        input_path=vpath,
+                        mode=ve["mode"],
+                        preset=ve["preset"],
+                        burn_captions=ve["captions"],
+                    )
+                    if r.get("ok"):
+                        n = len(r.get("segments") or [])
+                        note = (" Note: " + "; ".join(r["warnings"])) if r.get("warnings") else ""
+                        res = _reply(
+                            True,
+                            f"Highlight reel ready ({r.get('mode_used')}, {n} clips, {ve['preset']}): {r.get('output_path')}.{note}",
+                            "video_highlight",
+                            data=r,
+                        )
+                    else:
+                        res = _reply(False, f"Highlight edit failed: {r.get('error', 'Unknown error')}", "video_highlight", data=r)
+                else:
+                    import jarvis_recorder
+                    r = jarvis_recorder.auto_edit_clip(
+                        input_path=vpath,
+                        preset=ve["preset"],
+                        start_sec=ve["start_sec"],
+                        end_sec=ve["end_sec"],
+                        speed=ve["speed"],
+                    )
+                    if r.get("ok"):
+                        res = _reply(True, f"Edited clip saved ({ve['preset']}): {r.get('output_path')}", "video_edit", data=r)
+                    else:
+                        res = _reply(False, f"Video edit failed: {r.get('error', 'Unknown error')}", "video_edit", data=r)
+            except Exception as e:
+                res = _reply(False, f"Video edit error: {e}", "video_edit")
+
     if res is not None:
         _LAST_EXEC["key"] = low
         _LAST_EXEC["ts"] = now
@@ -602,3 +653,70 @@ def try_execute(prompt: str, provider: str = "auto") -> Dict[str, Any]:
         return res
 
     return {"handled": False}
+
+
+def parse_video_edit(text: str) -> Optional[Dict[str, Any]]:
+    """Parse Ask-bar commands targeting a staged video clip (edit, short, highlight, slow-mo, trim, captions)."""
+    t = _strip_wake_prefix(text)
+    low = t.lower().strip()
+    if not low:
+        return None
+    if re.match(r"^(?:how\s+(?:do|to|can)|what\s+(?:is|are)|why\s+|explain\b|define\b)", low):
+        return None
+    if not re.search(
+        r"\b(?:edit\s+(?:this|the|my)?\s*(?:video|clip|recording)|"
+        r"auto[\s-]*edit|"
+        r"auto[\s-]*highlight|"
+        r"make\s+(?:a\s+)?(?:highlight|reel|short|montage)|"
+        r"highlights?\s+(?:of|from)\s+(?:this|the|my)?\s*(?:video|clip|recording)?|"
+        r"turn\s+(?:this|the|my)\s*(?:video|clip|recording)?\s*into\s+(?:a\s+)?(?:youtube\s+)?(?:short|reel|video)|"
+        r"slow[\s-]*mo(?:tion)?\s+(?:this|the|my)\s*(?:video|clip|recording)?|"
+        r"trim\s+(?:this|the|my)\s*(?:video|clip|recording)?|"
+        r"add\s+captions?\s+to\s+(?:this|the|my)\s*(?:video|clip|recording))\b",
+        low,
+    ):
+        return None
+
+    highlight = bool(re.search(r"\b(?:highlight|highlights|best\s+moments?|montage|reel|captions?)\b", low))
+    captions = bool(re.search(r"\b(?:caption|captions|subtitle|subtitles)\b", low))
+    preset = "clean"
+    if re.search(r"\b(?:short|shorts|reel|reels|vertical|9:16|tiktok)\b", low):
+        preset = "short"
+    elif re.search(r"\b(?:youtube|16:9|landscape|widescreen)\b", low):
+        preset = "youtube"
+    elif highlight:
+        preset = "short"
+
+    mode = "auto"
+    if re.search(r"\bgemini\b", low):
+        mode = "gemini"
+    elif re.search(r"\b(?:local|offline|audio)\b", low):
+        mode = "local"
+
+    speed = 1.0
+    if re.search(r"\bslow[\s-]*mo(?:tion)?\b", low):
+        speed = 0.5
+    m_spd = re.search(r"\b(\d+(?:\.\d+)?)\s*x\b", low)
+    if m_spd:
+        val = float(m_spd.group(1))
+        if 0.25 <= val <= 4.0:
+            speed = val
+
+    start_sec: Optional[float] = None
+    end_sec: Optional[float] = None
+    m_trim = re.search(r"(?:from\s+|trim\s+(?:this|the|my)?\s*(?:video|clip|recording)?\s*)(\d+(?:\.\d+)?)\s*(?:s|sec|secs|seconds?)?\s*(?:to|-)\s*(\d+(?:\.\d+)?)", low)
+    if m_trim:
+        s0, e0 = float(m_trim.group(1)), float(m_trim.group(2))
+        if e0 > s0 >= 0:
+            start_sec, end_sec = s0, e0
+
+    return {
+        "highlight": highlight,
+        "preset": preset,
+        "mode": mode,
+        "captions": captions,
+        "speed": speed,
+        "start_sec": start_sec,
+        "end_sec": end_sec,
+    }
+

@@ -2020,8 +2020,8 @@
       <button class="ju-btn" id="juBtnFull" title="Toggle Fullscreen">FULL</button>
     </div>
 
-    <button id="juAttachBtn" title="Attach image or PDF (or paste Ctrl+V)">+ FILE</button>
-    <input id="juFileInput" type="file" accept="image/*,.pdf,.txt,.md,.py" style="display:none;" />
+    <button id="juAttachBtn" title="Attach image, PDF, or video clip (or paste Ctrl+V)">+ FILE</button>
+    <input id="juFileInput" type="file" accept="image/*,video/*,.mp4,.mkv,.mov,.webm,.avi,.pdf,.txt,.md,.py" style="display:none;" />
     <div id="juAttachTray">
       <span id="juAttachName"></span>
       <button class="ju-btn green" id="juAttachSend">ANALYZE</button>
@@ -2739,7 +2739,7 @@
     }
   }
 
-  const CMD_HINT_RE = /^(?:(?:hey\s+jarvis|ok\s+jarvis|okay\s+jarvis|jarvis|please|just|can\s+you|could\s+you)\s+)*(?:(?:send|share|forward|take\s+(?:a\s+)?screenshot|screenshot|whatsapp|message|msg|text|dm|tell|draft)\b|(?:make\s+a\s+|start\s+a\s+|place\s+a\s+)?(?:video\s+|voice\s+|audio\s+)?(?:call|dial)\b|(?:set\s+)?(?:[\w.\-\s]{0,20})?(?:volume|vol|audio)\s+(?:to\s+)?\d+|(?:mute|unmute)\b|(?:activate|start|enable|switch\s+to|run|launch|open)?\s*(?:gaming|valorant|valo|study|focus|coding|work|normal|default)\s+mode\b|(?:open|launch|show|start|build|make|create)\b.*\b(?:3d\s*lab|hologram\s*lab|3d\s*hologram|robotic\s*arm|robo\s*arm|roboarm|3d\s*drone|arc\s*reactor|3d\s*sandbox)\b|(?:daily\s+briefing|show\s+(?:my\s+)?briefing|open\s+briefing|my\s+classes|check\s+(?:my\s+)?(?:calendar|emails?|gmail|inbox)|unread\s+emails?)\b|(?:start|begin|stop|end)\s+(?:obs\s+)?recording\b|(?:save\s+replay|save\s+clip|clip\s+that)\b|(?:set\s+)?(?:screen\s+)?brightness\s+(?:to\s+)?\d+|(?:turn\s+)?ring\s*light\s+(?:on|off)\b|(?:enable|disable|toggle)\s+ring\s*light\b)/i;
+  const CMD_HINT_RE = /^(?:(?:hey\s+jarvis|ok\s+jarvis|okay\s+jarvis|jarvis|please|just|can\s+you|could\s+you)\s+)*(?:(?:send|share|forward|take\s+(?:a\s+)?screenshot|screenshot|whatsapp|message|msg|text|dm|tell|draft)\b|(?:make\s+a\s+|start\s+a\s+|place\s+a\s+)?(?:video\s+|voice\s+|audio\s+)?(?:call|dial)\b|(?:set\s+)?(?:[\w.\-\s]{0,20})?(?:volume|vol|audio)\s+(?:to\s+)?\d+|(?:mute|unmute)\b|(?:activate|start|enable|switch\s+to|run|launch|open)?\s*(?:gaming|valorant|valo|study|focus|coding|work|normal|default)\s+mode\b|(?:open|launch|show|start|build|make|create)\b.*\b(?:3d\s*lab|hologram\s*lab|3d\s*hologram|robotic\s*arm|robo\s*arm|roboarm|3d\s*drone|arc\s*reactor|3d\s*sandbox)\b|(?:daily\s+briefing|show\s+(?:my\s+)?briefing|open\s+briefing|my\s+classes|check\s+(?:my\s+)?(?:calendar|emails?|gmail|inbox)|unread\s+emails?)\b|(?:start|begin|stop|end)\s+(?:obs\s+)?recording\b|(?:save\s+replay|save\s+clip|clip\s+that)\b|(?:set\s+)?(?:screen\s+)?brightness\s+(?:to\s+)?\d+|(?:turn\s+)?ring\s*light\s+(?:on|off)\b|(?:enable|disable|toggle)\s+ring\s*light\b|(?:edit|auto[\s-]*edit|auto[\s-]*highlight|trim|slow[\s-]*mo(?:tion)?|add\s+captions?\s+to|turn\s+(?:this|the|my))\b.*\b(?:video|clip|recording|short|reel|highlight|montage)\b|(?:make\s+(?:a\s+)?(?:highlight|reel|short|montage))\b)/i;
 
   function isLikelyCmd(txt) {
     const raw = (txt || '').trim();
