@@ -256,6 +256,209 @@ def trim_clip(input_path: str, start_sec: float, end_sec: float, output_path: Op
         return {"ok": False, "error": str(e)}
 
 
+def _atempo_chain(speed: float) -> list[str]:
+    """Chain FFmpeg atempo filters (each stage must be within 0.5..2.0)."""
+    stages: list[str] = []
+    remaining = float(speed)
+    while remaining > 2.0:
+        stages.append("atempo=2.0")
+        remaining /= 2.0
+    while remaining < 0.5:
+        stages.append("atempo=0.5")
+        remaining /= 0.5
+    stages.append(f"atempo={remaining:.4f}".rstrip("0").rstrip("."))
+    return stages
+
+
+def list_media_files(limit: int = 25) -> list[dict]:
+    """List recent video files from recordings/, clips/, and uploads/."""
+    exts = {".mp4", ".mkv", ".mov", ".webm", ".avi"}
+    dirs = [get_recordings_dir(), JARVIS_DIR / "clips", JARVIS_DIR / "uploads"]
+    items: list[tuple[float, dict]] = []
+    for d in dirs:
+        if not d.exists():
+            continue
+        for p in d.iterdir():
+            if not p.is_file() or p.suffix.lower() not in exts:
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            items.append((
+                st.st_mtime,
+                {
+                    "name": p.name,
+                    "path": str(p.resolve()),
+                    "folder": d.name,
+                    "size_mb": round(st.st_size / (1024 * 1024), 2),
+                },
+            ))
+    items.sort(key=lambda x: x[0], reverse=True)
+    return [entry for _, entry in items[: max(1, int(limit))]]
+
+
+def build_ffmpeg_auto_edit_cmd(
+    input_path: str,
+    preset: str = "short",
+    start_sec: Optional[float] = None,
+    end_sec: Optional[float] = None,
+    speed: float = 1.0,
+    fade_sec: float = 0.4,
+    normalize_audio: bool = True,
+    color_boost: bool = True,
+    music_path: Optional[str] = None,
+    music_volume: float = 0.2,
+    output_path: Optional[str] = None,
+) -> list[str]:
+    """Build an FFmpeg auto-edit command (9:16 Short crop, 16:9 YouTube, slow-mo, fades, loudnorm, color grade, music)."""
+    src = Path(input_path)
+    preset_key = (preset or "short").strip().lower()
+    if preset_key not in ("short", "youtube", "clean"):
+        raise ValueError("preset must be one of: short, youtube, clean")
+
+    spd = float(speed)
+    if spd < 0.25 or spd > 4.0:
+        raise ValueError("speed must be between 0.25 and 4.0")
+
+    fade = float(fade_sec)
+    if fade < 0.0 or fade > 5.0:
+        raise ValueError("fade_sec must be between 0 and 5")
+
+    mvol = float(music_volume)
+    if mvol < 0.0 or mvol > 1.0:
+        raise ValueError("music_volume must be between 0 and 1")
+
+    duration: Optional[float] = None
+    if start_sec is not None:
+        if start_sec < 0:
+            raise ValueError("start_sec must be >= 0")
+    if end_sec is not None:
+        s0 = float(start_sec or 0.0)
+        if end_sec <= s0:
+            raise ValueError("end_sec must be greater than start_sec")
+        duration = round(float(end_sec) - s0, 3)
+
+    if output_path:
+        dst = Path(output_path)
+    else:
+        clips_dir = JARVIS_DIR / "clips"
+        clips_dir.mkdir(parents=True, exist_ok=True)
+        suffix_tag = preset_key
+        if abs(spd - 1.0) > 1e-3:
+            suffix_tag += f"_{spd:.2g}x"
+        dst = clips_dir / f"{src.stem}_{suffix_tag}.mp4"
+
+    cmd = ["ffmpeg", "-y"]
+    if start_sec is not None and start_sec > 0:
+        cmd += ["-ss", str(float(start_sec))]
+    cmd += ["-i", str(src)]
+    if duration is not None:
+        cmd += ["-t", str(duration)]
+
+    has_music = bool(music_path and str(music_path).strip())
+    if has_music:
+        cmd += ["-stream_loop", "-1", "-i", str(Path(str(music_path).strip()))]
+
+    vfilters: list[str] = []
+    if preset_key == "short":
+        vfilters.append("scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920")
+    elif preset_key == "youtube":
+        vfilters.append("scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2")
+
+    if abs(spd - 1.0) > 1e-3:
+        vfilters.append(f"setpts=PTS/{spd:.4f}")
+    if color_boost:
+        vfilters.append("eq=contrast=1.08:saturation=1.18:brightness=0.02")
+    if fade > 0:
+        vfilters.append(f"fade=t=in:st=0:d={fade:.2f}")
+        if duration is not None:
+            out_dur = duration / spd
+            if out_dur > fade:
+                vfilters.append(f"fade=t=out:st={max(0.0, out_dur - fade):.2f}:d={fade:.2f}")
+
+    afilters: list[str] = []
+    if abs(spd - 1.0) > 1e-3:
+        afilters.extend(_atempo_chain(spd))
+    if normalize_audio:
+        afilters.append("loudnorm=I=-14:TP=-1.5:LRA=11")
+    if fade > 0:
+        afilters.append(f"afade=t=in:st=0:d={fade:.2f}")
+        if duration is not None:
+            out_dur = duration / spd
+            if out_dur > fade:
+                afilters.append(f"afade=t=out:st={max(0.0, out_dur - fade):.2f}:d={fade:.2f}")
+
+    if has_music:
+        v_chain = ",".join(vfilters) if vfilters else "null"
+        a_main = ",".join(afilters) if afilters else "anull"
+        fc = (
+            f"[0:v]{v_chain}[vout];"
+            f"[0:a]{a_main}[a0];"
+            f"[1:a]volume={mvol:.2f}[a1];"
+            f"[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]"
+        )
+        cmd += ["-filter_complex", fc, "-map", "[vout]", "-map", "[aout]", "-shortest"]
+    else:
+        if vfilters:
+            cmd += ["-vf", ",".join(vfilters)]
+        if afilters:
+            cmd += ["-af", ",".join(afilters)]
+
+    cmd += [
+        "-c:v", "libx264",
+        "-preset", "fast",
+        "-crf", "20",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-b:a", "192k",
+        "-movflags", "+faststart",
+        str(dst),
+    ]
+    return cmd
+
+
+def auto_edit_clip(
+    input_path: str,
+    preset: str = "short",
+    start_sec: Optional[float] = None,
+    end_sec: Optional[float] = None,
+    speed: float = 1.0,
+    fade_sec: float = 0.4,
+    normalize_audio: bool = True,
+    color_boost: bool = True,
+    music_path: Optional[str] = None,
+    music_volume: float = 0.2,
+    output_path: Optional[str] = None,
+) -> dict:
+    if not shutil.which("ffmpeg"):
+        return {"ok": False, "error": "FFmpeg not found on PATH. Install via: winget install Gyan.FFmpeg"}
+    if not Path(input_path).exists():
+        return {"ok": False, "error": f"Input video not found: {input_path}"}
+    if music_path and not Path(music_path).exists():
+        return {"ok": False, "error": f"Music file not found: {music_path}"}
+    try:
+        cmd = build_ffmpeg_auto_edit_cmd(
+            input_path=input_path,
+            preset=preset,
+            start_sec=start_sec,
+            end_sec=end_sec,
+            speed=speed,
+            fade_sec=fade_sec,
+            normalize_audio=normalize_audio,
+            color_boost=color_boost,
+            music_path=music_path,
+            music_volume=music_volume,
+            output_path=output_path,
+        )
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        if proc.returncode != 0:
+            return {"ok": False, "error": proc.stderr[-800:]}
+        return {"ok": True, "output_path": cmd[-1], "preset": preset}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 def suggest_edit_plan(video_notes: str) -> dict:
     """Use hybrid router (prefers Claude/Gemini if keys set) to craft an FFmpeg edit plan."""
     import jarvis_router

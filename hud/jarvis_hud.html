@@ -2330,7 +2330,14 @@
 
   document.getElementById('juBtnRec').onclick = async () => {
     try {
-      const s = await apiGet('/hud/recorder');
+      const [s, lv] = await Promise.all([
+        apiGet('/hud/recorder'),
+        apiPost('/hud/recorder', { action: 'list_videos' }).catch(() => ({ ok: false, videos: [] })),
+      ]);
+      const vids = (lv && lv.videos) || [];
+      const opts = vids.length
+        ? vids.map((v) => `<option value="${escapeHtml(v.path)}">${escapeHtml(v.folder + '/' + v.name)} (${v.size_mb} MB)</option>`).join('')
+        : '<option value="">No videos found in recordings/ or clips/</option>';
       openDrawer('GAME RECORDER (OBS)', `
         <div class="ju-card">
           <div>OBS: <b>${s.obs_online ? 'ONLINE' : 'OFFLINE'}</b></div>
@@ -2342,10 +2349,66 @@
             <button class="ju-btn" id="juRecReplay">SAVE REPLAY</button>
           </div>
         </div>
+        <div class="ju-card" style="margin-top:8px;">
+          <div style="font-weight:700;margin-bottom:6px;">AUTO-EDIT (FFMPEG)</div>
+          <select id="juEditFile" style="width:100%;margin-bottom:6px;">${opts}</select>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:6px;">
+            <select id="juEditPreset">
+              <option value="short">9:16 Short (1080x1920)</option>
+              <option value="youtube">16:9 YouTube (1920x1080)</option>
+              <option value="clean">Clean (original size)</option>
+            </select>
+            <select id="juEditSpeed">
+              <option value="1.0">1.0x Normal</option>
+              <option value="0.5">0.5x Slow-Mo</option>
+              <option value="0.75">0.75x Smooth Slow</option>
+              <option value="1.25">1.25x Fast</option>
+              <option value="1.5">1.5x Hype</option>
+            </select>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px;margin-bottom:6px;">
+            <input id="juEditStart" type="number" step="0.5" min="0" placeholder="Start (s)">
+            <input id="juEditEnd" type="number" step="0.5" min="0" placeholder="End (s)">
+            <input id="juEditFade" type="number" step="0.1" min="0" max="5" value="0.4" placeholder="Fade (s)">
+          </div>
+          <div style="display:flex;gap:10px;font-size:11px;margin-bottom:8px;">
+            <label><input type="checkbox" id="juEditNorm" checked> Normalize audio</label>
+            <label><input type="checkbox" id="juEditColor" checked> Color boost</label>
+          </div>
+          <button class="ju-btn green" id="juEditRun" style="width:100%;">EDIT CLIP</button>
+          <div id="juEditOut" style="font-size:11px;margin-top:6px;word-break:break-all;"></div>
+        </div>
       `);
       document.getElementById('juRecStart').onclick = async () => { const r = await apiPost('/hud/recorder', { action: 'start' }); toast(r.ok ? 'OBS recording started' : r.error); };
       document.getElementById('juRecStop').onclick = async () => { const r = await apiPost('/hud/recorder', { action: 'stop' }); toast(r.ok ? `Saved: ${r.output_path || 'OK'}` : r.error, 5000); };
       document.getElementById('juRecReplay').onclick = async () => { const r = await apiPost('/hud/recorder', { action: 'save_replay' }); toast(r.ok ? 'Replay saved!' : r.error); };
+      document.getElementById('juEditRun').onclick = async () => {
+        const input_path = document.getElementById('juEditFile').value;
+        const outEl = document.getElementById('juEditOut');
+        if (!input_path) { toast('No video selected'); return; }
+        outEl.textContent = 'Rendering with FFmpeg...';
+        const payload = {
+          action: 'auto_edit',
+          input_path,
+          preset: document.getElementById('juEditPreset').value,
+          speed: parseFloat(document.getElementById('juEditSpeed').value || '1.0'),
+          fade_sec: parseFloat(document.getElementById('juEditFade').value || '0.4'),
+          normalize_audio: document.getElementById('juEditNorm').checked,
+          color_boost: document.getElementById('juEditColor').checked,
+        };
+        const stVal = document.getElementById('juEditStart').value.trim();
+        const enVal = document.getElementById('juEditEnd').value.trim();
+        if (stVal !== '') payload.start_sec = parseFloat(stVal);
+        if (enVal !== '') payload.end_sec = parseFloat(enVal);
+        const r = await apiPost('/hud/recorder', payload);
+        if (r.ok) {
+          outEl.textContent = 'Saved: ' + r.output_path;
+          toast('Edited clip saved!', 5000);
+        } else {
+          outEl.textContent = 'Error: ' + (r.error || 'Failed');
+          toast(r.error || 'Edit failed', 5000);
+        }
+      };
     } catch (e) { openDrawer('GAME RECORDER', `<div class="ju-card">${escapeHtml(e.message)}</div>`); }
   };
 

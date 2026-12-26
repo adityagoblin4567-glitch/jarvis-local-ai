@@ -35,7 +35,8 @@ _log = get_logger("JarvisUpgrades")
 
 
 def _allowed_media_roots() -> list[Path]:
-    roots = [UPLOADS_DIR, CLIPS_DIR]
+    import jarvis_recorder
+    roots = [UPLOADS_DIR, CLIPS_DIR, jarvis_recorder.get_recordings_dir()]
     extra = get_env("JARVIS_MEDIA_DIRS", "")
     for item in extra.split(";"):
         if item.strip():
@@ -448,6 +449,29 @@ class UpgradesHandler(BaseHTTPRequestHandler):
                         float(body.get("start_sec", 0)),
                         float(body.get("end_sec", 10)),
                         reencode=bool(body.get("reencode", False)),
+                    ))
+                if action == "list_videos":
+                    return self._send_json({"ok": True, "videos": jarvis_recorder.list_media_files()})
+                if action == "auto_edit":
+                    in_path = str(body.get("input_path") or "")
+                    if not in_path or not is_path_within(in_path, _allowed_media_roots()):
+                        return self._send_json({"ok": False, "error": "Input video must be inside recordings/, uploads/, or clips/ (or JARVIS_MEDIA_DIRS)."}, 403)
+                    music_raw = str(body.get("music_path") or "").strip()
+                    if music_raw and not is_path_within(music_raw, _allowed_media_roots()):
+                        return self._send_json({"ok": False, "error": "Music file must be inside recordings/, uploads/, or clips/ (or JARVIS_MEDIA_DIRS)."}, 403)
+                    start_raw = body.get("start_sec")
+                    end_raw = body.get("end_sec")
+                    return self._send_json(jarvis_recorder.auto_edit_clip(
+                        input_path=in_path,
+                        preset=str(body.get("preset") or "short"),
+                        start_sec=float(start_raw) if start_raw not in (None, "") else None,
+                        end_sec=float(end_raw) if end_raw not in (None, "") else None,
+                        speed=float(body.get("speed", 1.0)),
+                        fade_sec=float(body.get("fade_sec", 0.4)),
+                        normalize_audio=bool(body.get("normalize_audio", True)),
+                        color_boost=bool(body.get("color_boost", True)),
+                        music_path=music_raw or None,
+                        music_volume=float(body.get("music_volume", 0.2)),
                     ))
                 if action == "edit_plan":
                     return self._send_json(jarvis_recorder.suggest_edit_plan(str(body.get("notes") or "")))
