@@ -12,6 +12,8 @@ $py        = if ($env:JARVIS_PYTHON) {
     $env:JARVIS_PYTHON
 } elseif (Test-Path (Join-Path $jarvisDir ".venv\Scripts\python.exe")) {
     Join-Path $jarvisDir ".venv\Scripts\python.exe"
+} elseif ($env:USERPROFILE -and (Test-Path (Join-Path $env:USERPROFILE "jev\frida-env\Scripts\python.exe"))) {
+    Join-Path $env:USERPROFILE "jev\frida-env\Scripts\python.exe"
 } else {
     $cmd = Get-Command python -ErrorAction SilentlyContinue
     if ($cmd) { $cmd.Source } else { "python" }
@@ -46,7 +48,7 @@ public class WinFocus {
 "@
 
     $existingHud = Get-Process -ErrorAction SilentlyContinue | Where-Object {
-        $_.MainWindowHandle -ne 0 -and $_.ProcessName -match "^(brave|msedge|chrome)$" -and $_.MainWindowTitle -match "J\.?A\.?R\.?V\.?I\.?S\s*//\s*(HOLOGRAM WORKSPACE|3D HOLOGRAM CO-PILOT)"
+        $_.MainWindowHandle -ne 0 -and $_.ProcessName -match "^(brave|msedge|chrome)$" -and $_.MainWindowTitle -match "(?:I\.?D\.?U\.?S|J\.?A\.?R\.?V\.?I\.?S)\s*//\s*(HOLOGRAM WORKSPACE|3D HOLOGRAM CO-PILOT)"
     } | Select-Object -First 1
 
     if ($existingHud) {

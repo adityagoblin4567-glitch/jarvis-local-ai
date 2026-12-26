@@ -1,9 +1,16 @@
 $ErrorActionPreference = "SilentlyContinue"
 
-# Target only Jarvis-owned Python processes (including upgrades server, bridge, tray, wake word, and Open WebUI)
+# Target only Idus/Jarvis-owned Python processes (including upgrades server, bridge, tray, wake word, and Open WebUI)
 $scriptPattern = "jarvis_api\.py|jarvis_upgrades_server\.py|jarvis_bridge\.py|jarvis_tray\.py|jarvis_wake_oww\.py|open-webui"
 Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" |
     Where-Object { $_.CommandLine -match $scriptPattern } |
+    ForEach-Object {
+        Stop-Process -Id $_.ProcessId -Force
+    }
+
+# Also stop legacy PowerShell wake-word listener (jarvis_wake.ps1) if still running
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" |
+    Where-Object { $_.CommandLine -match "jarvis_wake\.ps1" } |
     ForEach-Object {
         Stop-Process -Id $_.ProcessId -Force
     }
@@ -26,4 +33,4 @@ Get-CimInstance Win32_Process -Filter "Name='java.exe'" |
         }
     }
 
-(New-Object -ComObject WScript.Shell).Popup("Jarvis services stopped.", 2, "Jarvis", 64) | Out-Null
+(New-Object -ComObject WScript.Shell).Popup("Idus services stopped.", 2, "Idus", 64) | Out-Null

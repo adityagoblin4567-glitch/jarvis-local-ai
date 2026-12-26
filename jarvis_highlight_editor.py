@@ -45,6 +45,31 @@ def probe_duration(video_path: str) -> Optional[float]:
         return None
 
 
+def has_audio_stream(video_path: str) -> bool:
+    """Return False only when ffprobe confirms the file has no audio stream."""
+    if not shutil.which("ffprobe"):
+        return True
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-select_streams", "a:0",
+                "-show_entries", "stream=codec_type",
+                "-of", "csv=p=0",
+                str(video_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if proc.returncode != 0:
+            return True
+        return bool((proc.stdout or "").strip())
+    except Exception:
+        return True
+
+
 def compute_rms_buckets(pcm_s16le: bytes, sample_rate: int = 8000, bucket_sec: float = 1.0) -> list[float]:
     """Compute RMS loudness energy per bucket from raw signed 16-bit mono PCM bytes."""
     if not pcm_s16le or sample_rate <= 0 or bucket_sec <= 0:
@@ -358,6 +383,7 @@ def build_highlight_montage_cmd(
     music_volume: float = 0.18,
     srt_path: Optional[str] = None,
     output_path: Optional[str] = None,
+    has_audio: Optional[bool] = None,
 ) -> list[str]:
     """Build a single FFmpeg filter_complex command to concat highlight segments into a polished MP4."""
     if not segments:
@@ -374,6 +400,7 @@ def build_highlight_montage_cmd(
         raise ValueError("no valid highlight segments provided")
 
     src = Path(input_path)
+    src_has_audio = has_audio_stream(str(src)) if has_audio is None else bool(has_audio)
     if output_path:
         dst = Path(output_path)
     else:
@@ -392,11 +419,17 @@ def build_highlight_montage_cmd(
         st = seg["start"]
         en = seg["end"]
         fc_parts.append(f"[0:v]trim=start={st:.2f}:end={en:.2f},setpts=PTS-STARTPTS[v{i}]")
-        fc_parts.append(f"[0:a]atrim=start={st:.2f}:end={en:.2f},asetpts=PTS-STARTPTS[a{i}]")
-        concat_inputs.append(f"[v{i}][a{i}]")
+        if src_has_audio:
+            fc_parts.append(f"[0:a]atrim=start={st:.2f}:end={en:.2f},asetpts=PTS-STARTPTS[a{i}]")
+            concat_inputs.append(f"[v{i}][a{i}]")
+        else:
+            concat_inputs.append(f"[v{i}]")
 
     n = len(clean_segs)
-    fc_parts.append(f"{''.join(concat_inputs)}concat=n={n}:v=1:a=1[vc][ac]")
+    if src_has_audio:
+        fc_parts.append(f"{''.join(concat_inputs)}concat=n={n}:v=1:a=1[vc][ac]")
+    else:
+        fc_parts.append(f"{''.join(concat_inputs)}concat=n={n}:v=1:a=0[vc]")
 
     v_post: list[str] = []
     if preset_key == "short":
@@ -413,22 +446,24 @@ def build_highlight_montage_cmd(
     v_chain = ",".join(v_post) if v_post else "null"
     fc_parts.append(f"[vc]{v_chain}[vout]")
 
-    a_post: list[str] = []
-    if normalize_audio:
-        a_post.append("loudnorm=I=-14:TP=-1.5:LRA=11")
-    a_chain = ",".join(a_post) if a_post else "anull"
-    if has_music:
-        fc_parts.append(f"[ac]{a_chain}[amain]")
-        fc_parts.append(f"[1:a]volume={mvol:.2f}[abg]")
-        fc_parts.append("[amain][abg]amix=inputs=2:duration=first:dropout_transition=2[aout]")
-    else:
-        fc_parts.append(f"[ac]{a_chain}[aout]")
+    maps = ["-map", "[vout]"]
+    if src_has_audio:
+        a_post: list[str] = []
+        if normalize_audio:
+            a_post.append("loudnorm=I=-14:TP=-1.5:LRA=11")
+        a_chain = ",".join(a_post) if a_post else "anull"
+        if has_music:
+            fc_parts.append(f"[ac]{a_chain}[amain]")
+            fc_parts.append(f"[1:a]volume={mvol:.2f}[abg]")
+            fc_parts.append("[amain][abg]amix=inputs=2:duration=first:dropout_transition=2[aout]")
+        else:
+            fc_parts.append(f"[ac]{a_chain}[aout]")
+        maps += ["-map", "[aout]"]
+    elif has_music:
+        fc_parts.append(f"[1:a]volume={mvol:.2f}[aout]")
+        maps += ["-map", "[aout]"]
 
-    cmd += [
-        "-filter_complex", ";".join(fc_parts),
-        "-map", "[vout]",
-        "-map", "[aout]",
-    ]
+    cmd += ["-filter_complex", ";".join(fc_parts), *maps]
     if has_music:
         cmd.append("-shortest")
     cmd += [
@@ -436,11 +471,10 @@ def build_highlight_montage_cmd(
         "-preset", "fast",
         "-crf", "20",
         "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        "-movflags", "+faststart",
-        str(dst),
     ]
+    if src_has_audio or has_music:
+        cmd += ["-c:a", "aac", "-b:a", "192k"]
+    cmd += ["-movflags", "+faststart", str(dst)]
     return cmd
 
 

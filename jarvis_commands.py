@@ -27,7 +27,7 @@ _EXT_TO_KIND = {
 
 def _strip_wake_prefix(text: str) -> str:
     t = (text or "").strip()
-    t = re.sub(r"^(?:hey\s+jarvis|ok\s+jarvis|okay\s+jarvis|jarvis|please|can\s+you|could\s+you|bro)\b[\s,:-]*", "", t, flags=re.I)
+    t = re.sub(r"^(?:(?:hey|ok|okay)\s+(?:idus|jarvis)|idus|jarvis|please|can\s+you|could\s+you|bro)\b[\s,:-]*", "", t, flags=re.I)
     t = re.sub(r"^(?:please|just)\b[\s,:-]*", "", t, flags=re.I)
     return t.strip()
 
