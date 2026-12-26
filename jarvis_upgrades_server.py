@@ -473,6 +473,43 @@ class UpgradesHandler(BaseHTTPRequestHandler):
                         music_path=music_raw or None,
                         music_volume=float(body.get("music_volume", 0.2)),
                     ))
+                if action == "detect_highlights":
+                    import jarvis_highlight_editor
+                    in_path = str(body.get("input_path") or "")
+                    if not in_path or not is_path_within(in_path, _allowed_media_roots()):
+                        return self._send_json({"ok": False, "error": "Input video must be inside recordings/, uploads/, or clips/ (or JARVIS_MEDIA_DIRS)."}, 403)
+                    return self._send_json(jarvis_highlight_editor.detect_highlights(
+                        video_path=in_path,
+                        mode=str(body.get("mode") or "auto"),
+                        max_clips=int(body.get("max_clips", 5)),
+                        pre_pad=float(body.get("pre_pad", 3.0)),
+                        post_pad=float(body.get("post_pad", 3.0)),
+                        prompt_hint=str(body.get("prompt_hint") or ""),
+                    ))
+                if action == "auto_highlight":
+                    import jarvis_highlight_editor
+                    in_path = str(body.get("input_path") or "")
+                    if not in_path or not is_path_within(in_path, _allowed_media_roots()):
+                        return self._send_json({"ok": False, "error": "Input video must be inside recordings/, uploads/, or clips/ (or JARVIS_MEDIA_DIRS)."}, 403)
+                    music_raw = str(body.get("music_path") or "").strip()
+                    if music_raw and not is_path_within(music_raw, _allowed_media_roots()):
+                        return self._send_json({"ok": False, "error": "Music file must be inside recordings/, uploads/, or clips/ (or JARVIS_MEDIA_DIRS)."}, 403)
+                    segs = body.get("segments") if isinstance(body.get("segments"), list) else None
+                    return self._send_json(jarvis_highlight_editor.create_highlight_reel(
+                        input_path=in_path,
+                        mode=str(body.get("mode") or "auto"),
+                        preset=str(body.get("preset") or "short"),
+                        max_clips=int(body.get("max_clips", 5)),
+                        pre_pad=float(body.get("pre_pad", 3.0)),
+                        post_pad=float(body.get("post_pad", 3.0)),
+                        color_boost=bool(body.get("color_boost", True)),
+                        normalize_audio=bool(body.get("normalize_audio", True)),
+                        burn_captions=bool(body.get("burn_captions", False)),
+                        music_path=music_raw or None,
+                        music_volume=float(body.get("music_volume", 0.18)),
+                        prompt_hint=str(body.get("prompt_hint") or ""),
+                        segments=segs,
+                    ))
                 if action == "edit_plan":
                     return self._send_json(jarvis_recorder.suggest_edit_plan(str(body.get("notes") or "")))
                 return self._send_json(jarvis_recorder.get_status())
