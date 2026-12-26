@@ -415,3 +415,63 @@ def test_ensure_obs_running_skips_launch_when_already_running():
     assert "already running" in res["error"].lower()
     assert "websocket" in res["error"].lower()
 
+
+def test_auto_edit_cmd_short_slowmo_and_music(tmp_path: Path):
+    src = tmp_path / "ace.mp4"
+    music = tmp_path / "bg.mp3"
+    out = tmp_path / "ace_short.mp4"
+    src.write_bytes(b"v")
+    music.write_bytes(b"m")
+
+    cmd = jarvis_recorder.build_ffmpeg_auto_edit_cmd(
+        input_path=str(src),
+        preset="short",
+        start_sec=5,
+        end_sec=20,
+        speed=0.5,
+        fade_sec=0.5,
+        normalize_audio=True,
+        color_boost=True,
+        output_path=str(out),
+    )
+    assert cmd[0] == "ffmpeg"
+    assert "-ss" in cmd and "5.0" in cmd
+    assert "-t" in cmd and "15.0" in cmd
+    vf = cmd[cmd.index("-vf") + 1]
+    af = cmd[cmd.index("-af") + 1]
+    assert "crop=1080:1920" in vf
+    assert "setpts=PTS/0.5000" in vf
+    assert "eq=contrast=1.08" in vf
+    assert "fade=t=in" in vf and "fade=t=out" in vf
+    assert "atempo=0.5" in af
+    assert "loudnorm=" in af
+    assert cmd[-1] == str(out)
+
+    cmd_music = jarvis_recorder.build_ffmpeg_auto_edit_cmd(
+        input_path=str(src),
+        preset="clean",
+        speed=0.25,
+        music_path=str(music),
+        music_volume=0.15,
+        output_path=str(out),
+    )
+    assert "-stream_loop" in cmd_music
+    fc = cmd_music[cmd_music.index("-filter_complex") + 1]
+    assert "atempo=0.5,atempo=0.5" in fc
+    assert "amix=inputs=2" in fc
+    assert "volume=0.15" in fc
+
+
+def test_auto_edit_cmd_rejects_invalid_args(tmp_path: Path):
+    src = tmp_path / "clip.mp4"
+    src.write_bytes(b"v")
+    with pytest.raises(ValueError):
+        jarvis_recorder.build_ffmpeg_auto_edit_cmd(str(src), preset="invalid")
+    with pytest.raises(ValueError):
+        jarvis_recorder.build_ffmpeg_auto_edit_cmd(str(src), speed=0.1)
+    with pytest.raises(ValueError):
+        jarvis_recorder.build_ffmpeg_auto_edit_cmd(str(src), start_sec=10, end_sec=5)
+    with pytest.raises(ValueError):
+        jarvis_recorder.build_ffmpeg_auto_edit_cmd(str(src), fade_sec=9)
+
+
