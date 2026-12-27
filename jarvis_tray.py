@@ -69,11 +69,11 @@ def _pick_icon_and_title(st: dict[str, bool]) -> tuple[Image.Image, str]:
     any_up = any(st.values())
     if core_up:
         neo = " + Neo4j" if st["neo4j"] else ""
-        return ICON_GREEN, f"Jarvis Online (8080/8095/3000{neo})"
+        return ICON_GREEN, f"Idus Online (8080/8095/3000{neo})"
     if any_up:
         up_list = [f"{k}:{PORTS[k]}" for k, v in st.items() if v]
-        return ICON_AMBER, f"Jarvis Warming Up ({', '.join(up_list)})"
-    return ICON_RED, "Jarvis Offline (Right-click to start)"
+        return ICON_AMBER, f"Idus Warming Up ({', '.join(up_list)})"
+    return ICON_RED, "Idus Offline (Right-click to start)"
 
 
 def restart_open_webui() -> None:
@@ -148,7 +148,7 @@ def open_hologram(icon=None, item=None) -> None:
         webbrowser.open("file:///" + HOLOGRAM_HTML.replace("\\", "/"))
     elif icon is not None:
         try:
-            icon.notify("Hologram HUD (#9) is next on our build list.", "Jarvis")
+            icon.notify("Hologram HUD (#9) is next on our build list.", "Idus")
         except Exception:
             pass
 
@@ -167,19 +167,19 @@ def build_menu() -> pystray.Menu:
     def _items():
         st = get_status()
         yield pystray.MenuItem(_status_label("MiniCPM-o 4.5", 8080, st["llama"], "LOADING/OFF"), None, enabled=False)
-        yield pystray.MenuItem(_status_label("Jarvis API", 8095, st["api"]), None, enabled=False)
+        yield pystray.MenuItem(_status_label("Idus API", 8095, st["api"]), None, enabled=False)
         yield pystray.MenuItem(_status_label("Open WebUI", 3000, st["webui"]), None, enabled=False)
         yield pystray.MenuItem(_status_label("Neo4j Graph", 7687, st["neo4j"], "STANDBY"), None, enabled=False)
         yield pystray.Menu.SEPARATOR
-        yield pystray.MenuItem("Open Jarvis Chat (WebUI)", open_webui, default=True)
+        yield pystray.MenuItem("Open Idus Chat (WebUI)", open_webui, default=True)
         yield pystray.MenuItem("Launch Hologram HUD", open_hologram)
         yield pystray.Menu.SEPARATOR
         yield pystray.MenuItem("Restart Open WebUI (:3000)", lambda icon, item: restart_open_webui())
-        yield pystray.MenuItem("Restart Jarvis API (:8095)", lambda icon, item: restart_jarvis_api())
+        yield pystray.MenuItem("Restart Idus API (:8095)", lambda icon, item: restart_jarvis_api())
         yield pystray.MenuItem("Start / Recover All Services", lambda icon, item: start_all_services(auto_boot=True))
         yield pystray.MenuItem("Open Logs Folder", open_logs)
         yield pystray.Menu.SEPARATOR
-        yield pystray.MenuItem("Exit Tray (Keep Jarvis Running)", lambda icon, item: icon.stop())
+        yield pystray.MenuItem("Exit Tray (Keep Idus Running)", lambda icon, item: icon.stop())
         yield pystray.MenuItem(
             "Stop All Services & Exit",
             lambda icon, item: (stop_all_services(), icon.stop()),

@@ -85,13 +85,13 @@ def _default_command_handler(text: str) -> str:
 
     if cmd in ("/start", "/help"):
         return (
-            "Jarvis Remote Commands:\n"
+            "Idus Remote Commands:\n"
             "/status - PC RAM/CPU + service status\n"
             "/preset <gaming|study|movie|quiet> - Switch audio preset\n"
             "/macro <name> - Run workspace macro\n"
             "/record <start|stop|replay> - Control OBS recording\n"
             "/brief - Today's calendar + unread mail\n"
-            "/ask <question> - Ask Jarvis (auto-routed)\n"
+            "/ask <question> - Ask Idus (auto-routed)\n"
             "/call <name> - Launch WhatsApp Desktop call (dry-run note)"
         )
     if cmd == "/status":
@@ -183,4 +183,4 @@ def stop_telegram_bot():
 
 
 if __name__ == "__main__":
-    print(send_alert("Test Alert", "Jarvis remote notification link is working!"))
+    print(send_alert("Test Alert", "Idus remote notification link is working!"))

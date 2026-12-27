@@ -352,19 +352,27 @@ def build_ffmpeg_auto_edit_cmd(
     cmd = ["ffmpeg", "-y"]
     if start_sec is not None and start_sec > 0:
         cmd += ["-ss", str(float(start_sec))]
-    cmd += ["-i", str(src)]
     if duration is not None:
         cmd += ["-t", str(duration)]
+    cmd += ["-i", str(src)]
+
+    try:
+        from jarvis_highlight_editor import has_audio_stream, probe_duration
+        src_has_audio = has_audio_stream(str(src))
+        raw_dur = duration if duration is not None else probe_duration(str(src))
+        if duration is None and raw_dur is not None and start_sec:
+            raw_dur = max(0.1, raw_dur - float(start_sec))
+    except Exception:
+        src_has_audio = True
+        raw_dur = duration
+    out_dur = (raw_dur / spd) if raw_dur is not None else None
 
     has_music = bool(music_path and str(music_path).strip())
     if has_music:
-        cmd += ["-stream_loop", "-1", "-i", str(Path(str(music_path).strip()))]
-
-    try:
-        from jarvis_highlight_editor import has_audio_stream
-        src_has_audio = has_audio_stream(str(src))
-    except Exception:
-        src_has_audio = True
+        cmd += ["-stream_loop", "-1"]
+        if out_dur is not None and out_dur > 0:
+            cmd += ["-t", f"{out_dur:.3f}"]
+        cmd += ["-i", str(Path(str(music_path).strip()))]
 
     vfilters: list[str] = []
     if preset_key == "short":
@@ -402,13 +410,13 @@ def build_ffmpeg_auto_edit_cmd(
             a_main = ",".join(afilters) if afilters else "anull"
             fc = (
                 f"[0:v]{v_chain}[vout];"
-                f"[0:a]{a_main}[a0];"
-                f"[1:a]volume={mvol:.2f}[a1];"
-                f"[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]"
+                f"[0:a]{a_main},aresample=44100,aformat=channel_layouts=stereo[a0];"
+                f"[1:a]volume={mvol:.2f},aresample=44100,aformat=channel_layouts=stereo[a1];"
+                f"[a0][a1]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
             )
         else:
-            fc = f"[0:v]{v_chain}[vout];[1:a]volume={mvol:.2f}[aout]"
-        cmd += ["-filter_complex", fc, "-map", "[vout]", "-map", "[aout]", "-shortest"]
+            fc = f"[0:v]{v_chain}[vout];[1:a]volume={mvol:.2f},aresample=44100,aformat=channel_layouts=stereo[aout]"
+        cmd += ["-filter_complex", fc, "-map", "[vout]", "-map", "[aout]"]
     else:
         if vfilters:
             cmd += ["-vf", ",".join(vfilters)]
