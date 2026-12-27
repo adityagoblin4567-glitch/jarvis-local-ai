@@ -106,6 +106,9 @@ def _handle_pending_action(text: str) -> str | None:
     global _PENDING_ACTION
     low = (text or "").strip().lower().rstrip(".!")
     if low not in _CONFIRM_WORDS and low not in _CANCEL_WORDS:
+        # The user moved on: a later "yes" must not fire this old action.
+        with _PENDING_LOCK:
+            _PENDING_ACTION = None
         return None
     with _PENDING_LOCK:
         pending = _PENDING_ACTION
@@ -1930,6 +1933,9 @@ def handle(text: str, images: list[str] | None = None) -> str:
         intent, conf = route(text)
         _log.info("[FRIDA] intent=%s (conf=%.2f)", intent, conf)
     except (ImportError, ModuleNotFoundError, ValueError) as exc:
+        _log.warning("[FRIDA] router unavailable (%s); defaulting to chat.", exc)
+        intent, conf = "chat", 0.0
+    except Exception as exc:  # offline model download, GPU errors, unknown pipeline task
         _log.warning("[FRIDA] router unavailable (%s); defaulting to chat.", exc)
         intent, conf = "chat", 0.0
 

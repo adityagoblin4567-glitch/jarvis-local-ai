@@ -320,6 +320,9 @@ class UpgradesHandler(BaseHTTPRequestHandler):
                             break
                         fh.write(chunk)
                         remaining -= len(chunk)
+                if remaining > 0:  # never stage (and later send) a half-uploaded file
+                    dest.unlink(missing_ok=True)
+                    return self._send_json({"ok": False, "error": "Upload was interrupted. Please try again."}, 400)
                 if dest.stat().st_size == 0:
                     dest.unlink(missing_ok=True)
                     return self._send_json({"ok": False, "error": "Uploaded file was empty."}, 400)

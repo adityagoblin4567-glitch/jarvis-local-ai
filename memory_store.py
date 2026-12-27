@@ -35,6 +35,8 @@ def get_embedder():
     global _embedder, _FASTEMBED_UNAVAILABLE
     if _embedder is not None:
         return _embedder
+    if _FASTEMBED_UNAVAILABLE:
+        return None
     with _EMBED_LOCK:
         if _embedder is None:
             try:
@@ -43,7 +45,12 @@ def get_embedder():
                 _FASTEMBED_UNAVAILABLE = True
                 return None
             print("[Memory] Loading CPU embedding model (bge-small-en-v1.5)...")
-            _embedder = TextEmbedding(model_name=EMBED_MODEL)
+            try:
+                _embedder = TextEmbedding(model_name=EMBED_MODEL)
+            except Exception as exc:  # offline first run, corrupt cache, etc.
+                print(f"[Memory] Embedding model unavailable, using name matching only: {exc}")
+                _FASTEMBED_UNAVAILABLE = True
+                return None
     return _embedder
 
 

@@ -65,7 +65,6 @@ def test_pending_action_queue_confirm_cancel_and_expiry():
     ran = []
     hint = ns["_queue_pending_action"]("send email", lambda: (ran.append(1), "SENT")[1])
     assert "confirm" in hint.lower() and "cancel" in hint.lower()
-    assert ns["_handle_pending_action"]("hello there") is None
     assert ns["_handle_pending_action"]("yes") == "SENT"
     assert ran == [1]
     assert ns["_handle_pending_action"]("yes") is None

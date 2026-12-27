@@ -160,8 +160,6 @@ def _run_jarvis(messages: list[dict]) -> str:
     with BRAIN_LOCK:
         try:
             reply = jarvis_brain.handle(user_text, images=user_images)
-        except TypeError:
-            reply = jarvis_brain.handle(user_text)
         except Exception as e:
             reply = f"Jarvis encountered an error (make sure llama-server is running on port 8080): {e}"
 
@@ -250,6 +248,9 @@ class JarvisAPIHandler(BaseHTTPRequestHandler):
             return
 
         messages = req.get("messages") or []
+        if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+            self._send_json(400, {"error": "'messages' must be a list of objects"})
+            return
         stream = bool(req.get("stream", False))
         model_name = req.get("model") or MODEL_ID
 
