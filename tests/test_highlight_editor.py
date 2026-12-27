@@ -127,6 +127,15 @@ def test_askbar_video_edit_parser_and_staged_dispatch(tmp_path: Path):
     import jarvis_commands
 
     assert jarvis_commands.parse_video_edit("how do I edit this video") is None
+    assert jarvis_commands.parse_video_edit("edit it") is not None
+    assert jarvis_commands.parse_video_edit("edit this") is not None
+    assert jarvis_commands.parse_video_edit("edit") is not None
+    assert jarvis_commands.parse_video_edit("make a good edit") is not None
+    assert jarvis_commands.parse_video_edit("can you edit it for me") is not None
+    assert jarvis_commands.parse_video_edit("highlights") is not None
+    assert jarvis_commands.parse_video_edit("add captions") is not None
+    p_trim = jarvis_commands.parse_video_edit("trim 5 to 20")
+    assert p_trim is not None and p_trim["start_sec"] == 5.0 and p_trim["end_sec"] == 20.0
     p1 = jarvis_commands.parse_video_edit("make highlights of this video with captions")
     assert p1 is not None and p1["highlight"] is True and p1["captions"] is True and p1["preset"] == "short"
 

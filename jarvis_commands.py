@@ -664,15 +664,16 @@ def parse_video_edit(text: str) -> Optional[Dict[str, Any]]:
     if re.match(r"^(?:how\s+(?:do|to|can)|what\s+(?:is|are)|why\s+|explain\b|define\b)", low):
         return None
     if not re.search(
-        r"\b(?:edit\s+(?:this|the|my)?\s*(?:video|clip|recording)|"
-        r"auto[\s-]*edit|"
-        r"auto[\s-]*highlight|"
-        r"make\s+(?:a\s+)?(?:highlight|reel|short|montage)|"
-        r"highlights?\s+(?:of|from)\s+(?:this|the|my)?\s*(?:video|clip|recording)?|"
-        r"turn\s+(?:this|the|my)\s*(?:video|clip|recording)?\s*into\s+(?:a\s+)?(?:youtube\s+)?(?:short|reel|video)|"
-        r"slow[\s-]*mo(?:tion)?\s+(?:this|the|my)\s*(?:video|clip|recording)?|"
-        r"trim\s+(?:this|the|my)\s*(?:video|clip|recording)?|"
-        r"add\s+captions?\s+to\s+(?:this|the|my)\s*(?:video|clip|recording))\b",
+        r"(?:^edit[.!?]*$|"
+        r"\bedit\s+(?:it|this|that|the|my|for\s+me|video|clip|recording)\b|"
+        r"\b(?:make|do|create|give\s+me)\s+(?:it\s+)?(?:a\s+|an\s+)?(?:good\s+|nice\s+|cool\s+|quick\s+|viral\s+|hype\s+)?(?:edit|highlight|highlights|reel|short|shorts|montage)\b|"
+        r"\bauto[\s-]*(?:edit|highlight)\b|"
+        r"\bhighlights?\b|"
+        r"\bbest\s+moments?\b|"
+        r"\bturn\s+(?:it|this|that|the|my)(?:\s+(?:video|clip|recording))?\s+into\s+(?:a\s+)?(?:youtube\s+)?(?:short|reel|video|montage)\b|"
+        r"\bslow[\s-]*mo(?:tion)?\b|"
+        r"\btrim\s+(?:it|this|that|the|my|\d)\b|"
+        r"\b(?:add\s+)?(?:captions?|subtitles?)\b)",
         low,
     ):
         return None

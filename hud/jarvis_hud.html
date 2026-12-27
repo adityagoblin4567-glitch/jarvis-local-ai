@@ -2594,8 +2594,10 @@
       'max-width:92vw;'
     ].join('');
     pill.innerHTML = `
-      <span id="juStageText" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:60vw;"></span>
-      <button id="juStageMic" title="Click & say: send this to Mummy on WhatsApp" style="background:rgba(56,243,255,0.16);border:1px solid #38f3ff;color:#38f3ff;padding:2px 8px;border-radius:999px;cursor:pointer;font:10px Consolas,monospace;">MIC CMD</button>
+      <span id="juStageText" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:46vw;"></span>
+      <button id="juStageHighlights" title="Auto-find best moments & render reel" style="display:none;background:rgba(251,191,36,0.18);border:1px solid #fbbf24;color:#fbbf24;padding:2px 8px;border-radius:999px;cursor:pointer;font:10px Consolas,monospace;">HIGHLIGHTS</button>
+      <button id="juStageShort" title="Edit this video as a 9:16 Short" style="display:none;background:rgba(110,231,183,0.18);border:1px solid #6ee7b7;color:#6ee7b7;padding:2px 8px;border-radius:999px;cursor:pointer;font:10px Consolas,monospace;">SHORT 9:16</button>
+      <button id="juStageMic" title="Click & say: edit it or send to Mummy on WhatsApp" style="background:rgba(56,243,255,0.16);border:1px solid #38f3ff;color:#38f3ff;padding:2px 8px;border-radius:999px;cursor:pointer;font:10px Consolas,monospace;">MIC CMD</button>
       <button id="juStageClear" title="Clear selected file" style="background:rgba(255,91,110,0.16);border:1px solid #ff5b6e;color:#ff5b6e;padding:2px 7px;border-radius:999px;cursor:pointer;font:10px Consolas,monospace;">X</button>
     `;
     document.body.appendChild(pill);
@@ -2614,6 +2616,14 @@
       showCmdToast('Cleared selected file', 2200);
     };
 
+    document.getElementById('juStageHighlights').onclick = () => {
+      showCmdToast('Finding highlights & rendering reel...', 4500);
+      tryCommand('make highlights of this video', null);
+    };
+    document.getElementById('juStageShort').onclick = () => {
+      showCmdToast('Editing video as 9:16 Short...', 4500);
+      tryCommand('edit this as a short', null);
+    };
     document.getElementById('juStageMic').onclick = () => startOneShotVoiceCmd();
     return pill;
   }
@@ -2626,8 +2636,14 @@
       return;
     }
     const sz = typeof meta.size_mb === 'number' ? ` (${meta.size_mb} MB)` : '';
-    document.getElementById('juStageText').textContent =
-      `SELECTED: ${meta.name}${sz} — Say or type "send this to Mummy on WhatsApp"`;
+    const isVid = /\.(mp4|mkv|mov|webm|avi)$/i.test(meta.name || '');
+    const btnHl = document.getElementById('juStageHighlights');
+    const btnSh = document.getElementById('juStageShort');
+    if (btnHl) btnHl.style.display = isVid ? 'inline-block' : 'none';
+    if (btnSh) btnSh.style.display = isVid ? 'inline-block' : 'none';
+    document.getElementById('juStageText').textContent = isVid
+      ? `VIDEO READY: ${meta.name}${sz} — click HIGHLIGHTS / SHORT 9:16 or type "edit it"`
+      : `SELECTED: ${meta.name}${sz} — Say or type "send this to Mummy on WhatsApp"`;
     pill.style.display = 'flex';
     const lbl = document.getElementById('juPickedLabel');
     if (lbl) lbl.textContent = `READY: ${meta.name}${sz}`;
@@ -2746,7 +2762,7 @@
     }
   }
 
-  const CMD_HINT_RE = /^(?:(?:hey\s+idus|ok\s+idus|okay\s+idus|idus|hey\s+jarvis|ok\s+jarvis|okay\s+jarvis|jarvis|please|just|can\s+you|could\s+you)\s+)*(?:(?:send|share|forward|take\s+(?:a\s+)?screenshot|screenshot|whatsapp|message|msg|text|dm|tell|draft)\b|(?:make\s+a\s+|start\s+a\s+|place\s+a\s+)?(?:video\s+|voice\s+|audio\s+)?(?:call|dial)\b|(?:set\s+)?(?:[\w.\-\s]{0,20})?(?:volume|vol|audio)\s+(?:to\s+)?\d+|(?:mute|unmute)\b|(?:activate|start|enable|switch\s+to|run|launch|open)?\s*(?:gaming|valorant|valo|study|focus|coding|work|normal|default)\s+mode\b|(?:open|launch|show|start|build|make|create)\b.*\b(?:3d\s*lab|hologram\s*lab|3d\s*hologram|robotic\s*arm|robo\s*arm|roboarm|3d\s*drone|arc\s*reactor|3d\s*sandbox)\b|(?:daily\s+briefing|show\s+(?:my\s+)?briefing|open\s+briefing|my\s+classes|check\s+(?:my\s+)?(?:calendar|emails?|gmail|inbox)|unread\s+emails?)\b|(?:start|begin|stop|end)\s+(?:obs\s+)?recording\b|(?:save\s+replay|save\s+clip|clip\s+that)\b|(?:set\s+)?(?:screen\s+)?brightness\s+(?:to\s+)?\d+|(?:turn\s+)?ring\s*light\s+(?:on|off)\b|(?:enable|disable|toggle)\s+ring\s*light\b|(?:edit|auto[\s-]*edit|auto[\s-]*highlight|trim|slow[\s-]*mo(?:tion)?|add\s+captions?\s+to|turn\s+(?:this|the|my))\b.*\b(?:video|clip|recording|short|reel|highlight|montage)\b|(?:make\s+(?:a\s+)?(?:highlight|reel|short|montage))\b)/i;
+  const CMD_HINT_RE = /^(?:(?:hey\s+idus|ok\s+idus|okay\s+idus|idus|hey\s+jarvis|ok\s+jarvis|okay\s+jarvis|jarvis|please|just|can\s+you|could\s+you)\s+)*(?:(?:send|share|forward|take\s+(?:a\s+)?screenshot|screenshot|whatsapp|message|msg|text|dm|tell|draft)\b|(?:make\s+a\s+|start\s+a\s+|place\s+a\s+)?(?:video\s+|voice\s+|audio\s+)?(?:call|dial)\b|(?:set\s+)?(?:[\w.\-\s]{0,20})?(?:volume|vol|audio)\s+(?:to\s+)?\d+|(?:mute|unmute)\b|(?:activate|start|enable|switch\s+to|run|launch|open)?\s*(?:gaming|valorant|valo|study|focus|coding|work|normal|default)\s+mode\b|(?:open|launch|show|start|build|make|create)\b.*\b(?:3d\s*lab|hologram\s*lab|3d\s*hologram|robotic\s*arm|robo\s*arm|roboarm|3d\s*drone|arc\s*reactor|3d\s*sandbox)\b|(?:daily\s+briefing|show\s+(?:my\s+)?briefing|open\s+briefing|my\s+classes|check\s+(?:my\s+)?(?:calendar|emails?|gmail|inbox)|unread\s+emails?)\b|(?:start|begin|stop|end)\s+(?:obs\s+)?recording\b|(?:save\s+replay|save\s+clip|clip\s+that)\b|(?:set\s+)?(?:screen\s+)?brightness\s+(?:to\s+)?\d+|(?:turn\s+)?ring\s*light\s+(?:on|off)\b|(?:enable|disable|toggle)\s+ring\s*light\b|(?:edit|auto[\s-]*edit|auto[\s-]*highlight|trim|slow[\s-]*mo(?:tion)?|add\s+captions?|turn\s+(?:it|this|that|the|my))\b.*|(?:make|do|create|give\s+me)\s+(?:it\s+)?(?:a\s+|an\s+)?(?:good\s+|nice\s+|cool\s+|quick\s+|viral\s+|hype\s+)?(?:edit|highlight|highlights|reel|short|shorts|montage)\b|\bhighlights?\b)/i;
 
   function isLikelyCmd(txt) {
     const raw = (txt || '').trim();
@@ -2755,6 +2771,12 @@
       if (!/\b(calendar|schedule|classes|briefing|emails?|inbox|events?)\b/i.test(raw)) return false;
     }
     if (/^tell\s+/i.test(raw) && !/whatsapp/i.test(raw)) return false;
+    const staged = window.__jarvisStagedFile;
+    if (staged && /\.(mp4|mkv|mov|webm|avi)$/i.test(staged.name || '')) {
+      if (/\b(?:edit|highlight|highlights|trim|cut|slow[\s-]*mo|short|shorts|reel|reels|montage|caption|captions|subtitle|subtitles)\b/i.test(raw)) {
+        return true;
+      }
+    }
     return CMD_HINT_RE.test(raw);
   }
 
