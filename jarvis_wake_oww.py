@@ -154,8 +154,8 @@ def run(threshold: float, vad_threshold: float, cooldown_sec: int, debug: bool, 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--threshold", type=float, default=get_float("OWW_THRESHOLD", 0.58))
-    ap.add_argument("--vad", type=float, default=get_float("OWW_VAD_THRESHOLD", 0.50))
+    ap.add_argument("--threshold", type=float, default=get_float("OWW_THRESHOLD", 0.72))
+    ap.add_argument("--vad", type=float, default=get_float("OWW_VAD_THRESHOLD", 0.60))
     ap.add_argument("--cooldown", type=int, default=get_int("OWW_COOLDOWN_SEC", 8))
     ap.add_argument("--debug", action="store_true")
     ap.add_argument("--self-test", action="store_true")

@@ -292,10 +292,11 @@ class UpgradesHandler(BaseHTTPRequestHandler):
                 import jarvis_whatsapp_call
                 u = urllib.parse.urlparse(self.path)
                 q = urllib.parse.parse_qs(u.query)
-                cl = parse_content_length(self.headers, MAX_BODY_BYTES)
-                raw = self.rfile.read(cl) if cl > 0 else b""
+                max_stage_bytes = 500 * 1024 * 1024
                 ctype = (self.headers.get("Content-Type") or "").lower()
                 if "application/json" in ctype:
+                    cl = parse_content_length(self.headers, MAX_BODY_BYTES)
+                    raw = self.rfile.read(cl) if cl > 0 else b""
                     jb = json.loads(raw.decode("utf-8") or "{}")
                     if jb.get("clear"):
                         return self._send_json(jarvis_whatsapp_call.clear_staged_file())
@@ -304,8 +305,25 @@ class UpgradesHandler(BaseHTTPRequestHandler):
                     if jb.get("file_b64") and jb.get("filename"):
                         return self._send_json(jarvis_whatsapp_call.stage_file_bytes(str(jb["filename"]), base64.b64decode(str(jb["file_b64"]))))
                     return self._send_json({"ok": False, "error": "Provide file bytes or clear=true"}, 400)
+                cl = parse_content_length(self.headers, max_stage_bytes)
+                if cl <= 0:
+                    return self._send_json({"ok": False, "error": "Selected file is empty."}, 400)
                 fname = (q.get("filename") or ["selected_file.bin"])[0]
-                return self._send_json(jarvis_whatsapp_call.stage_file_bytes(fname, raw))
+                orig_name = Path(str(fname)).name
+                safe_name = re.sub(r"[^A-Za-z0-9._\- ]+", "_", orig_name).strip() or "selected_file.bin"
+                dest = jarvis_whatsapp_call._staged_dir() / f"{int(time.time())}_{safe_name}"
+                remaining = cl
+                with dest.open("wb") as fh:
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(1024 * 1024, remaining))
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        remaining -= len(chunk)
+                if dest.stat().st_size == 0:
+                    dest.unlink(missing_ok=True)
+                    return self._send_json({"ok": False, "error": "Uploaded file was empty."}, 400)
+                return self._send_json(jarvis_whatsapp_call.stage_file_path(str(dest), display_name=orig_name))
             except ValueError as err:
                 status = 413 if "exceeds" in str(err).lower() else 400
                 return self._send_json({"ok": False, "error": str(err)}, status=status)

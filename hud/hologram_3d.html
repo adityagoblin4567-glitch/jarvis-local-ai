@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>JARVIS // 3D HOLOGRAM CO-PILOT WORKBENCH</title>
+  <title>IDUS // 3D HOLOGRAM CO-PILOT WORKBENCH</title>
   <style>
     :root {
       --bg: #020912;
@@ -220,7 +220,7 @@
 
   <div class="topbar">
     <div class="top-group">
-      <div class="badge" id="modelBadge">JARVIS // 3D CO-PILOT - ROBOARM</div>
+      <div class="badge" id="modelBadge">IDUS // 3D CO-PILOT - ROBOARM</div>
       <div class="mode-switch" title="UNIFIED = Zoom + Orbit + Voice Spawn + Pinch Move + 2-Finger Rotate ALL AT ONCE!">
         <button id="btnModeUnified" class="unified active">CO-PILOT (U)</button>
         <button id="btnModeView">VIEW (V)</button>
@@ -1048,7 +1048,7 @@
     function loadModel(name) {
       state.model = name;
       document.querySelectorAll('[data-model]').forEach((b) => b.classList.toggle('active', b.dataset.model === name));
-      document.getElementById('modelBadge').textContent = `JARVIS // 3D CO-PILOT - ${name.toUpperCase()}`;
+      document.getElementById('modelBadge').textContent = `IDUS // 3D CO-PILOT - ${name.toUpperCase()}`;
       state.explode = 0;
       document.getElementById('slExplode').value = 0;
       document.getElementById('lblExplode').textContent = '0%';

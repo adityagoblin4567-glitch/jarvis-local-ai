@@ -360,6 +360,12 @@ def build_ffmpeg_auto_edit_cmd(
     if has_music:
         cmd += ["-stream_loop", "-1", "-i", str(Path(str(music_path).strip()))]
 
+    try:
+        from jarvis_highlight_editor import has_audio_stream
+        src_has_audio = has_audio_stream(str(src))
+    except Exception:
+        src_has_audio = True
+
     vfilters: list[str] = []
     if preset_key == "short":
         vfilters.append("scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920")
@@ -378,26 +384,30 @@ def build_ffmpeg_auto_edit_cmd(
                 vfilters.append(f"fade=t=out:st={max(0.0, out_dur - fade):.2f}:d={fade:.2f}")
 
     afilters: list[str] = []
-    if abs(spd - 1.0) > 1e-3:
-        afilters.extend(_atempo_chain(spd))
-    if normalize_audio:
-        afilters.append("loudnorm=I=-14:TP=-1.5:LRA=11")
-    if fade > 0:
-        afilters.append(f"afade=t=in:st=0:d={fade:.2f}")
-        if duration is not None:
-            out_dur = duration / spd
-            if out_dur > fade:
-                afilters.append(f"afade=t=out:st={max(0.0, out_dur - fade):.2f}:d={fade:.2f}")
+    if src_has_audio:
+        if abs(spd - 1.0) > 1e-3:
+            afilters.extend(_atempo_chain(spd))
+        if normalize_audio:
+            afilters.append("loudnorm=I=-14:TP=-1.5:LRA=11")
+        if fade > 0:
+            afilters.append(f"afade=t=in:st=0:d={fade:.2f}")
+            if duration is not None:
+                out_dur = duration / spd
+                if out_dur > fade:
+                    afilters.append(f"afade=t=out:st={max(0.0, out_dur - fade):.2f}:d={fade:.2f}")
 
     if has_music:
         v_chain = ",".join(vfilters) if vfilters else "null"
-        a_main = ",".join(afilters) if afilters else "anull"
-        fc = (
-            f"[0:v]{v_chain}[vout];"
-            f"[0:a]{a_main}[a0];"
-            f"[1:a]volume={mvol:.2f}[a1];"
-            f"[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]"
-        )
+        if src_has_audio:
+            a_main = ",".join(afilters) if afilters else "anull"
+            fc = (
+                f"[0:v]{v_chain}[vout];"
+                f"[0:a]{a_main}[a0];"
+                f"[1:a]volume={mvol:.2f}[a1];"
+                f"[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]"
+            )
+        else:
+            fc = f"[0:v]{v_chain}[vout];[1:a]volume={mvol:.2f}[aout]"
         cmd += ["-filter_complex", fc, "-map", "[vout]", "-map", "[aout]", "-shortest"]
     else:
         if vfilters:
@@ -410,11 +420,10 @@ def build_ffmpeg_auto_edit_cmd(
         "-preset", "fast",
         "-crf", "20",
         "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        "-movflags", "+faststart",
-        str(dst),
     ]
+    if src_has_audio or has_music:
+        cmd += ["-c:a", "aac", "-b:a", "192k"]
+    cmd += ["-movflags", "+faststart", str(dst)]
     return cmd
 
 

@@ -6,8 +6,10 @@ import re
 import sqlite3
 import threading
 import time
-import numpy as np
-from fastembed import TextEmbedding
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
 from contacts_store import load_contacts
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "jarvis_memory.db")
@@ -15,23 +17,43 @@ EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 
 _embedder = None
 _EMBED_LOCK = threading.Lock()
+_FASTEMBED_UNAVAILABLE = False
 
 
-def get_embedder() -> TextEmbedding:
-    global _embedder
+def has_embedder() -> bool:
+    """Return True if fastembed is importable in the current Python environment."""
+    if _FASTEMBED_UNAVAILABLE:
+        return False
+    try:
+        import fastembed  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def get_embedder():
+    global _embedder, _FASTEMBED_UNAVAILABLE
     if _embedder is not None:
         return _embedder
     with _EMBED_LOCK:
         if _embedder is None:
+            try:
+                from fastembed import TextEmbedding
+            except ImportError:
+                _FASTEMBED_UNAVAILABLE = True
+                return None
             print("[Memory] Loading CPU embedding model (bge-small-en-v1.5)...")
             _embedder = TextEmbedding(model_name=EMBED_MODEL)
     return _embedder
 
 
-def embed_texts(texts: list[str]) -> list[np.ndarray]:
-    if not texts:
+def embed_texts(texts: list[str]) -> list:
+    if not texts or np is None:
         return []
-    vecs = list(get_embedder().embed(texts))
+    emb = get_embedder()
+    if emb is None:
+        return []
+    vecs = list(emb.embed(texts))
     out = []
     for v in vecs:
         arr = np.asarray(v, dtype=np.float32)
@@ -117,11 +139,17 @@ def _refresh_entity_embedding(con: sqlite3.Connection, entity_id: int):
         for r in con.execute("SELECT alias FROM aliases WHERE entity_id=?", (entity_id,))
     ]
     profile = _build_profile(row["name"], row["nickname"], row["notes"], rels, aliases)
-    vec = embed_texts([profile])[0].tobytes()
-    con.execute(
-        "UPDATE entities SET profile_text=?, embedding=? WHERE id=?",
-        (profile, vec, entity_id),
-    )
+    vecs = embed_texts([profile])
+    if vecs:
+        con.execute(
+            "UPDATE entities SET profile_text=?, embedding=? WHERE id=?",
+            (profile, vecs[0].tobytes(), entity_id),
+        )
+    else:
+        con.execute(
+            "UPDATE entities SET profile_text=? WHERE id=?",
+            (profile, entity_id),
+        )
 
 
 def sync_contacts() -> int:
@@ -179,11 +207,18 @@ def sync_contacts() -> int:
                 profiles.append(_build_profile(row["name"], row["nickname"], row["notes"], rels, aliases))
 
             vecs = embed_texts(profiles)
-            for eid, prof, vec in zip(need_ids, profiles, vecs):
-                con.execute(
-                    "UPDATE entities SET profile_text=?, embedding=? WHERE id=?",
-                    (prof, vec.tobytes(), eid),
-                )
+            if vecs and len(vecs) == len(need_ids):
+                for eid, prof, vec in zip(need_ids, profiles, vecs):
+                    con.execute(
+                        "UPDATE entities SET profile_text=?, embedding=? WHERE id=?",
+                        (prof, vec.tobytes(), eid),
+                    )
+            else:
+                for eid, prof in zip(need_ids, profiles):
+                    con.execute(
+                        "UPDATE entities SET profile_text=? WHERE id=?",
+                        (prof, eid),
+                    )
 
         total = con.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
     return total
@@ -269,19 +304,22 @@ def resolve_contact(query: str, context: str = "", require_phone: bool = True, l
             d["match_type"] = "alias"
             return [d]
 
-        sql = "SELECT * FROM entities WHERE embedding IS NOT NULL"
+        sql = "SELECT * FROM entities WHERE 1=1"
         if require_phone:
             sql += " AND phone != ''"
         rows = con.execute(sql).fetchall()
         if not rows:
             return []
 
-        q_vec = embed_texts([query])[0]
+        q_vecs = embed_texts([query])
+        q_vec = q_vecs[0] if q_vecs else None
 
         scored = []
         for r in rows:
-            e_vec = np.frombuffer(r["embedding"], dtype=np.float32)
-            sem = float(np.dot(q_vec, e_vec)) if e_vec.shape == q_vec.shape else 0.0
+            sem = 0.0
+            if np is not None and q_vec is not None and r["embedding"] is not None:
+                e_vec = np.frombuffer(r["embedding"], dtype=np.float32)
+                sem = float(np.dot(q_vec, e_vec)) if e_vec.shape == q_vec.shape else 0.0
 
             name_norm = _norm_text(r["name"])
             name_tokens = name_norm.split()

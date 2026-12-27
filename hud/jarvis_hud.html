@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>JARVIS // HOLOGRAM WORKSPACE</title>
+  <title>IDUS // HOLOGRAM WORKSPACE</title>
   <style>
     :root {
       --cyan: #38f3ff;
@@ -378,7 +378,7 @@
   <div class="grid-vignette"></div>
 
   <div class="topbar">
-    <div class="brand">J.A.R.V.I.S // HOLOGRAM WORKSPACE</div>
+    <div class="brand">I.D.U.S // HOLOGRAM WORKSPACE</div>
     <div style="display:flex;gap:8px;align-items:center;">
       <div id="modeBadge" class="badge">PANEL: CORE</div>
       <div id="lockBadge" class="badge">GESTURE: UNLOCKED</div>
@@ -429,7 +429,7 @@
   <!-- Auto-Opening Side Chat & Solution Reading Panel -->
   <div id="chatDrawer" class="drawer">
     <div class="drawer-head">
-      <div id="chatTitle" class="drawer-title">JARVIS // WRITTEN OUTPUT</div>
+      <div id="chatTitle" class="drawer-title">IDUS // WRITTEN OUTPUT</div>
       <div class="head-actions">
         <button id="btnChatWide" class="mini-btn">WIDE</button>
         <button id="btnChatClear" class="mini-btn">CLEAR</button>
@@ -437,7 +437,7 @@
       </div>
     </div>
     <div id="chatBody" class="drawer-body">
-      <div class="empty-msg">Ask Jarvis to solve a problem, explain a concept, or work on a PDF.<br>Long or formatted answers automatically open here for easy reading.</div>
+      <div class="empty-msg">Ask Idus to solve a problem, explain a concept, or work on a PDF.<br>Long or formatted answers automatically open here for easy reading.</div>
     </div>
   </div>
 
@@ -467,7 +467,7 @@
 
   <!-- Always-Ready Jarvis Command Bar -->
   <div class="cmd-wrap">
-    <input id="cmdInput" type="text" placeholder="Ask Jarvis anything, solve a problem, or click PDFs in the hologram... (/ to focus)" />
+    <input id="cmdInput" type="text" placeholder="Ask Idus anything, solve a problem, or click PDFs in the hologram... (/ to focus)" />
     <button id="btnSend">ASK</button>
   </div>
 
@@ -652,10 +652,10 @@
       if (state.selectedPdf) {
         bar.classList.add('show');
         document.getElementById('activePdfName').textContent = `SELECTED PDF: ${state.selectedPdf.name}`;
-        cmd.placeholder = `Ask Jarvis what to do with "${state.selectedPdf.name}"... (Enter to run)`;
+        cmd.placeholder = `Ask Idus what to do with "${state.selectedPdf.name}"... (Enter to run)`;
       } else {
         bar.classList.remove('show');
-        cmd.placeholder = 'Ask Jarvis anything, solve a problem, or click PDFs in the hologram... (/ to focus)';
+        cmd.placeholder = 'Ask Idus anything, solve a problem, or click PDFs in the hologram... (/ to focus)';
       }
     }
 
@@ -794,7 +794,7 @@
     function renderChatMessages(scrollToLatest = true) {
       const host = document.getElementById('chatBody');
       if (!state.chatMessages.length) {
-        host.innerHTML = '<div class="empty-msg">Ask Jarvis to solve a problem, explain a concept, or work on a PDF.<br>Long or formatted answers automatically open here for easy reading.</div>';
+        host.innerHTML = '<div class="empty-msg">Ask Idus to solve a problem, explain a concept, or work on a PDF.<br>Long or formatted answers automatically open here for easy reading.</div>';
         return;
       }
 
@@ -1029,7 +1029,7 @@
         const data = await res.json();
         hideQuickBanner();
         if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
-        appendAssistantResponse(data.reply, `JARVIS // ${pdf.name} (${data.chars_read} chars)`, true);
+        appendAssistantResponse(data.reply, `IDUS // ${pdf.name} (${data.chars_read} chars)`, true);
         fetchTelemetry();
       } catch (e) {
         hideQuickBanner();
@@ -1432,7 +1432,7 @@
       openPdfs: () => openModuleDrawer('pdfs'),
       openModule: (m) => openModuleDrawer(m),
       openChat: openChatDrawer,
-      appendCommandReply(userText, botText, meta = 'JARVIS [CMD]') {
+      appendCommandReply(userText, botText, meta = 'IDUS [CMD]') {
         state.chatMessages.push({ role: 'user', text: userText, ts: nowTimeStr() });
         state.chatMessages.push({ role: 'assistant', text: botText, meta, ts: nowTimeStr() });
         openChatDrawer();
@@ -2035,7 +2035,7 @@
 
     <div id="ju3dModal">
       <div class="ju-drawer-hdr">
-        <span>JARVIS // 3D HOLOGRAM LAB (THREE.JS)</span>
+        <span>IDUS // 3D HOLOGRAM LAB (THREE.JS)</span>
         <div style="display:flex; gap:6px;">
           <button class="ju-btn green" id="ju3dPopout">POP OUT</button>
           <button class="ju-btn amber" id="ju3dClose">✕ CLOSE</button>
@@ -2114,6 +2114,13 @@
 
   function stageFile(file) {
     if (!file) return;
+    const isVideo = /^video\//i.test(file.type || '') || /\.(mp4|mkv|mov|webm|avi)$/i.test(file.name || '');
+    if (isVideo) {
+      pendingFile = null;
+      document.getElementById('juAttachTray').classList.remove('show');
+      toast(`Video selected: ${file.name} — type "make highlights" or "edit this as a short" in the Ask bar!`, 5500);
+      return;
+    }
     pendingFile = file;
     document.getElementById('juAttachName').textContent = `ATTACHED: ${file.name || 'clipboard.png'} (${Math.round(file.size/1024)} KB)`;
     document.getElementById('juAttachTray').classList.add('show');
@@ -2141,7 +2148,7 @@
           prompt, provider,
         });
         if (res.ok) {
-          showReply(res.reply_with_citations || res.reply || '', `JARVIS // ${String(res.provider || 'AI').toUpperCase()} (${f.name})`);
+          showReply(res.reply_with_citations || res.reply || '', `IDUS // ${String(res.provider || 'AI').toUpperCase()} (${f.name})`);
           document.getElementById('juAttachClear').click();
         } else {
           toast('Upload failed: ' + (res.error || 'unknown'), 5000);
@@ -2565,7 +2572,7 @@
       u.textContent = 'YOU: ' + userText;
       const b = document.createElement('div');
       b.style.cssText = 'margin:6px 0;padding:7px 9px;border-left:2px solid #6ee7b7;background:rgba(110,231,183,0.10);font-size:11px;color:#6ee7b7;white-space:pre-wrap;';
-      b.textContent = 'JARVIS [CMD]: ' + botText;
+      b.textContent = 'IDUS [CMD]: ' + botText;
       log.appendChild(u);
       log.appendChild(b);
       log.scrollTop = log.scrollHeight;
@@ -2639,7 +2646,7 @@
       }).then((x) => x.json());
       if (r && r.ok && r.staged) {
         renderStagedPill(r.staged);
-        showCmdToast(`Selected ${r.staged.name} — now say or type "send this to Mummy on WhatsApp"!`, 4500);
+        showCmdToast(`Selected ${r.staged.name} — now type "make highlights", "edit this as a short", or "send this to Mummy on WhatsApp"!`, 4500);
         return r.staged;
       }
       showCmdToast('Could not stage file: ' + (r?.error || 'Unknown error'), 4000);
@@ -2739,7 +2746,7 @@
     }
   }
 
-  const CMD_HINT_RE = /^(?:(?:hey\s+jarvis|ok\s+jarvis|okay\s+jarvis|jarvis|please|just|can\s+you|could\s+you)\s+)*(?:(?:send|share|forward|take\s+(?:a\s+)?screenshot|screenshot|whatsapp|message|msg|text|dm|tell|draft)\b|(?:make\s+a\s+|start\s+a\s+|place\s+a\s+)?(?:video\s+|voice\s+|audio\s+)?(?:call|dial)\b|(?:set\s+)?(?:[\w.\-\s]{0,20})?(?:volume|vol|audio)\s+(?:to\s+)?\d+|(?:mute|unmute)\b|(?:activate|start|enable|switch\s+to|run|launch|open)?\s*(?:gaming|valorant|valo|study|focus|coding|work|normal|default)\s+mode\b|(?:open|launch|show|start|build|make|create)\b.*\b(?:3d\s*lab|hologram\s*lab|3d\s*hologram|robotic\s*arm|robo\s*arm|roboarm|3d\s*drone|arc\s*reactor|3d\s*sandbox)\b|(?:daily\s+briefing|show\s+(?:my\s+)?briefing|open\s+briefing|my\s+classes|check\s+(?:my\s+)?(?:calendar|emails?|gmail|inbox)|unread\s+emails?)\b|(?:start|begin|stop|end)\s+(?:obs\s+)?recording\b|(?:save\s+replay|save\s+clip|clip\s+that)\b|(?:set\s+)?(?:screen\s+)?brightness\s+(?:to\s+)?\d+|(?:turn\s+)?ring\s*light\s+(?:on|off)\b|(?:enable|disable|toggle)\s+ring\s*light\b|(?:edit|auto[\s-]*edit|auto[\s-]*highlight|trim|slow[\s-]*mo(?:tion)?|add\s+captions?\s+to|turn\s+(?:this|the|my))\b.*\b(?:video|clip|recording|short|reel|highlight|montage)\b|(?:make\s+(?:a\s+)?(?:highlight|reel|short|montage))\b)/i;
+  const CMD_HINT_RE = /^(?:(?:hey\s+idus|ok\s+idus|okay\s+idus|idus|hey\s+jarvis|ok\s+jarvis|okay\s+jarvis|jarvis|please|just|can\s+you|could\s+you)\s+)*(?:(?:send|share|forward|take\s+(?:a\s+)?screenshot|screenshot|whatsapp|message|msg|text|dm|tell|draft)\b|(?:make\s+a\s+|start\s+a\s+|place\s+a\s+)?(?:video\s+|voice\s+|audio\s+)?(?:call|dial)\b|(?:set\s+)?(?:[\w.\-\s]{0,20})?(?:volume|vol|audio)\s+(?:to\s+)?\d+|(?:mute|unmute)\b|(?:activate|start|enable|switch\s+to|run|launch|open)?\s*(?:gaming|valorant|valo|study|focus|coding|work|normal|default)\s+mode\b|(?:open|launch|show|start|build|make|create)\b.*\b(?:3d\s*lab|hologram\s*lab|3d\s*hologram|robotic\s*arm|robo\s*arm|roboarm|3d\s*drone|arc\s*reactor|3d\s*sandbox)\b|(?:daily\s+briefing|show\s+(?:my\s+)?briefing|open\s+briefing|my\s+classes|check\s+(?:my\s+)?(?:calendar|emails?|gmail|inbox)|unread\s+emails?)\b|(?:start|begin|stop|end)\s+(?:obs\s+)?recording\b|(?:save\s+replay|save\s+clip|clip\s+that)\b|(?:set\s+)?(?:screen\s+)?brightness\s+(?:to\s+)?\d+|(?:turn\s+)?ring\s*light\s+(?:on|off)\b|(?:enable|disable|toggle)\s+ring\s*light\b|(?:edit|auto[\s-]*edit|auto[\s-]*highlight|trim|slow[\s-]*mo(?:tion)?|add\s+captions?\s+to|turn\s+(?:this|the|my))\b.*\b(?:video|clip|recording|short|reel|highlight|montage)\b|(?:make\s+(?:a\s+)?(?:highlight|reel|short|montage))\b)/i;
 
   function isLikelyCmd(txt) {
     const raw = (txt || '').trim();
