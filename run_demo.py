@@ -452,7 +452,7 @@ def create_demo_server(host: str = "127.0.0.1", port: int = 8097) -> ThreadingHT
                     "ok": True,
                     "demo": True,
                     "queue": [
-                        {"id": "demo-01", "title": "Jarvis Local AI — Demo Clip", "status": "draft", "privacy": "unlisted"},
+                        {"id": "demo-01", "title": "Idus AI — Demo Clip", "status": "draft", "privacy": "unlisted"},
                     ],
                 })
                 return
@@ -521,7 +521,7 @@ def create_demo_server(host: str = "127.0.0.1", port: int = 8097) -> ThreadingHT
 
 
 def main(argv: List[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Zero-setup interactive Jarvis HUD demo server")
+    parser = argparse.ArgumentParser(description="Zero-setup interactive Idus HUD demo server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8097)
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open the browser")
@@ -530,7 +530,7 @@ def main(argv: List[str] | None = None) -> int:
     server = create_demo_server(host=args.host, port=args.port)
     url = f"http://{args.host}:{args.port}/hud"
     url_3d = f"http://{args.host}:{args.port}/hud/3d"
-    print("\n=== Jarvis Local AI — Zero-Setup Demo Mode ===")
+    print("\n=== Idus AI — Zero-Setup Demo Mode ===")
     print(f"  HUD Dashboard   : {url}")
     print(f"  3D Hologram     : {url_3d}")
     print("  Press Ctrl+C to stop.\n")

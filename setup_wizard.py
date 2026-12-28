@@ -153,7 +153,7 @@ def _print_check(status: dict) -> None:
     def mark(ok: bool) -> str:
         return "OK" if ok else "MISSING"
 
-    print("\n=== Jarvis Local AI Environment Check ===")
+    print("\n=== Idus AI Environment Check ===")
     print(f"  Python 3.11+     : {status['python_version']} [{mark(status['python_ok'])}]")
     print(f"  .venv            : {mark(status['venv_exists'])}")
     print(f"  .env             : {mark(status['env_exists'])}")
@@ -187,7 +187,7 @@ def run_interactive() -> int:
         print("Please install Python 3.11+ before continuing: https://www.python.org/downloads/")
         return 1
 
-    print("How do you want to run Jarvis?")
+    print("How do you want to run Idus?")
     print("  1) Demo mode only     (zero setup — preview HUD with sample data)")
     print("  2) Ollama (local)     (easiest local LLM: ollama pull llama3.2)")
     print("  3) Cloud API keys     (no GPU needed — paste Gemini and/or Claude key)")
@@ -255,7 +255,7 @@ def run_interactive() -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Jarvis Local AI interactive setup wizard")
+    parser = argparse.ArgumentParser(description="Idus AI interactive setup wizard")
     parser.add_argument("--check", action="store_true", help="Inspect prerequisites without changing files")
     parser.add_argument("--mode", choices=["demo", "ollama", "cloud", "llama"], help="Non-interactive mode")
     parser.add_argument("--ollama-model", default="llama3.2", help="Default Ollama model name")

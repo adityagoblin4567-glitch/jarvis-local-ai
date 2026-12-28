@@ -408,10 +408,11 @@ def build_highlight_montage_cmd(
         clips_dir.mkdir(parents=True, exist_ok=True)
         dst = clips_dir / f"{src.stem}_highlights_{preset_key}.mp4"
 
+    total_dur = sum(max(0.0, seg["end"] - seg["start"]) for seg in clean_segs)
     cmd = ["ffmpeg", "-y", "-i", str(src)]
     has_music = bool(music_path and str(music_path).strip())
     if has_music:
-        cmd += ["-stream_loop", "-1", "-i", str(Path(str(music_path).strip()))]
+        cmd += ["-stream_loop", "-1", "-t", f"{max(0.1, total_dur):.3f}", "-i", str(Path(str(music_path).strip()))]
 
     fc_parts: list[str] = []
     concat_inputs: list[str] = []
@@ -438,6 +439,9 @@ def build_highlight_montage_cmd(
         v_post.append("scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2")
     if color_boost:
         v_post.append("eq=contrast=1.08:saturation=1.18:brightness=0.02")
+    if total_dur >= 1.2:
+        v_post.append("fade=t=in:st=0:d=0.30")
+        v_post.append(f"fade=t=out:st={max(0.0, total_dur - 0.35):.2f}:d=0.35")
     if srt_path and str(srt_path).strip():
         esc = _escape_ffmpeg_subtitle_path(Path(str(srt_path).strip()))
         v_post.append(
@@ -451,21 +455,22 @@ def build_highlight_montage_cmd(
         a_post: list[str] = []
         if normalize_audio:
             a_post.append("loudnorm=I=-14:TP=-1.5:LRA=11")
+        if total_dur >= 1.2:
+            a_post.append("afade=t=in:st=0:d=0.25")
+            a_post.append(f"afade=t=out:st={max(0.0, total_dur - 0.35):.2f}:d=0.35")
         a_chain = ",".join(a_post) if a_post else "anull"
         if has_music:
-            fc_parts.append(f"[ac]{a_chain}[amain]")
-            fc_parts.append(f"[1:a]volume={mvol:.2f}[abg]")
-            fc_parts.append("[amain][abg]amix=inputs=2:duration=first:dropout_transition=2[aout]")
+            fc_parts.append(f"[ac]{a_chain},aresample=44100,aformat=channel_layouts=stereo[amain]")
+            fc_parts.append(f"[1:a]volume={mvol:.2f},aresample=44100,aformat=channel_layouts=stereo[abg]")
+            fc_parts.append("[amain][abg]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]")
         else:
             fc_parts.append(f"[ac]{a_chain}[aout]")
         maps += ["-map", "[aout]"]
     elif has_music:
-        fc_parts.append(f"[1:a]volume={mvol:.2f}[aout]")
+        fc_parts.append(f"[1:a]volume={mvol:.2f},aresample=44100,aformat=channel_layouts=stereo,atrim=0:{max(0.1, total_dur):.3f}[aout]")
         maps += ["-map", "[aout]"]
 
     cmd += ["-filter_complex", ";".join(fc_parts), *maps]
-    if has_music:
-        cmd.append("-shortest")
     cmd += [
         "-c:v", "libx264",
         "-preset", "fast",
