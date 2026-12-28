@@ -1,4 +1,4 @@
-# Idus (formerly Idus Local AI)
+# Idus 
 
 [![CI](https://github.com/adityagoblin4567-glitch/jarvis-local-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/adityagoblin4567-glitch/jarvis-local-ai/actions/workflows/ci.yml)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
