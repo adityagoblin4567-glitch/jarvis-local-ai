@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "jarvis-local-ai"
+name = "idus-local-ai"
 version = "0.2.0"
 description = "Local-first Windows 11 AI assistant with Hybrid GraphRAG, Gmail/Calendar/WhatsApp automation, and 3D Hologram HUD."
 readme = "README.md"

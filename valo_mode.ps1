@@ -6,8 +6,8 @@ function Get-FreeGB {
 $before = Get-FreeGB
 Write-Host "[Valo Mode] Free RAM before: $before GB"
 
-# Stop all Jarvis Python processes (leaves unrelated Python work untouched)
-$pattern = "jarvis_api\.py|jarvis_upgrades_server\.py|jarvis_bridge\.py|jarvis_tray\.py|jarvis_wake_oww\.py|open-webui"
+# Stop all Idus Python processes (leaves unrelated Python work untouched)
+$pattern = "idus_api\.py|idus_upgrades_server\.py|idus_bridge\.py|idus_tray\.py|idus_wake_oww\.py|open-webui"
 Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -match $pattern } |
     ForEach-Object {
@@ -31,10 +31,10 @@ Get-CimInstance Win32_Process -Filter "Name='java.exe'" -ErrorAction SilentlyCon
         Write-Host "  Stopped Neo4j java.exe (PID $($_.ProcessId))"
     }
 
-# Optional comma-separated list from JARVIS_GAMING_CLOSE_APPS env var
+# Optional comma-separated list from IDUS_GAMING_CLOSE_APPS env var
 $defaultBgApps = @("Overwolf", "OverwolfLauncher", "OverwolfBrowser", "ollama", "ollama app")
-$bgApps = if ($env:JARVIS_GAMING_CLOSE_APPS) {
-    $env:JARVIS_GAMING_CLOSE_APPS.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+$bgApps = if ($env:IDUS_GAMING_CLOSE_APPS) {
+    $env:IDUS_GAMING_CLOSE_APPS.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ }
 } else {
     $defaultBgApps
 }

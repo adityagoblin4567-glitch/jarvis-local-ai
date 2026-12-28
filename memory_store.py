@@ -12,7 +12,7 @@ except ImportError:
     np = None  # type: ignore[assignment]
 from contacts_store import load_contacts
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "jarvis_memory.db")
+DB_PATH = os.path.join(os.path.dirname(__file__), "idus_memory.db")
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 
 _embedder = None

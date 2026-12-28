@@ -1,4 +1,4 @@
-"""Unit tests for jarvis_highlight_editor (local peak detection, montage builder, captions & fallbacks)."""
+"""Unit tests for idus_highlight_editor (local peak detection, montage builder, captions & fallbacks)."""
 from __future__ import annotations
 
 import struct
@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-import jarvis_highlight_editor as he
+import idus_highlight_editor as he
 
 
 def _make_pcm(amplitudes: list[int], samples_per_sec: int = 8000) -> bytes:
@@ -124,37 +124,37 @@ def test_generate_srt_captions_handles_missing_whisper(tmp_path: Path):
 
 
 def test_askbar_video_edit_parser_and_staged_dispatch(tmp_path: Path):
-    import jarvis_commands
+    import idus_commands
 
-    assert jarvis_commands.parse_video_edit("how do I edit this video") is None
-    assert jarvis_commands.parse_video_edit("edit it") is not None
-    assert jarvis_commands.parse_video_edit("edit this") is not None
-    assert jarvis_commands.parse_video_edit("edit") is not None
-    assert jarvis_commands.parse_video_edit("make a good edit") is not None
-    assert jarvis_commands.parse_video_edit("can you edit it for me") is not None
-    assert jarvis_commands.parse_video_edit("highlights") is not None
-    assert jarvis_commands.parse_video_edit("add captions") is not None
-    p_trim = jarvis_commands.parse_video_edit("trim 5 to 20")
+    assert idus_commands.parse_video_edit("how do I edit this video") is None
+    assert idus_commands.parse_video_edit("edit it") is not None
+    assert idus_commands.parse_video_edit("edit this") is not None
+    assert idus_commands.parse_video_edit("edit") is not None
+    assert idus_commands.parse_video_edit("make a good edit") is not None
+    assert idus_commands.parse_video_edit("can you edit it for me") is not None
+    assert idus_commands.parse_video_edit("highlights") is not None
+    assert idus_commands.parse_video_edit("add captions") is not None
+    p_trim = idus_commands.parse_video_edit("trim 5 to 20")
     assert p_trim is not None and p_trim["start_sec"] == 5.0 and p_trim["end_sec"] == 20.0
-    p1 = jarvis_commands.parse_video_edit("make highlights of this video with captions")
+    p1 = idus_commands.parse_video_edit("make highlights of this video with captions")
     assert p1 is not None and p1["highlight"] is True and p1["captions"] is True and p1["preset"] == "short"
 
-    p2 = jarvis_commands.parse_video_edit("edit this clip as a youtube short slow mo from 5 to 20")
+    p2 = idus_commands.parse_video_edit("edit this clip as a youtube short slow mo from 5 to 20")
     assert p2 is not None and p2["highlight"] is False and p2["preset"] == "short"
     assert p2["speed"] == 0.5 and p2["start_sec"] == 5.0 and p2["end_sec"] == 20.0
 
     vid = tmp_path / "clutch.mp4"
     vid.write_bytes(b"mp4")
     with (
-        patch("jarvis_whatsapp_call.get_staged_file", return_value={"path": str(vid), "name": vid.name}),
+        patch("idus_whatsapp_call.get_staged_file", return_value={"path": str(vid), "name": vid.name}),
         patch.object(he, "create_highlight_reel", return_value={"ok": True, "mode_used": "local", "segments": [{}], "output_path": "clips/out.mp4", "warnings": []}) as m_hl,
     ):
-        r = jarvis_commands.try_execute("make highlights of this clip")
+        r = idus_commands.try_execute("make highlights of this clip")
     assert r["handled"] is True and r["ok"] is True and r["action"] == "video_highlight"
     m_hl.assert_called_once()
 
-    with patch("jarvis_whatsapp_call.get_staged_file", return_value=None):
-        r_missing = jarvis_commands.try_execute("edit this video as a short")
+    with patch("idus_whatsapp_call.get_staged_file", return_value=None):
+        r_missing = idus_commands.try_execute("edit this video as a short")
     assert r_missing["handled"] is True and r_missing["ok"] is False
     assert "+ FILE" in r_missing["reply"]
 

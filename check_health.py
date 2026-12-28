@@ -1,4 +1,4 @@
-"""One-command diagnostic check across all Jarvis Phase 1-4 modules, deps & ports."""
+"""One-command diagnostic check across all Idus Phase 1-4 modules, deps & ports."""
 from __future__ import annotations
 
 import importlib.util
@@ -7,7 +7,7 @@ import socket
 import urllib.request
 from pathlib import Path
 
-from jarvis_config import CONFIG_DIR, HUD_DIR, JARVIS_DIR, get_env
+from idus_config import CONFIG_DIR, HUD_DIR, IDUS_DIR, get_env
 
 
 def _port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.5) -> bool:
@@ -24,15 +24,15 @@ def _pkg_ok(mod_name: str) -> str:
 
 def main():
     print("=== IDUS ALL-PHASES HEALTH CHECK ===")
-    print(f"JARVIS_DIR: {JARVIS_DIR}")
+    print(f"IDUS_DIR: {IDUS_DIR}")
 
     print("\n--- 1. Services & Ports ---")
     for label, port in (
         ("Open WebUI (primary local)", 3000),
         ("llama server (fallback)", 8080),
-        ("jarvis_api.py (core)", 8095),
-        ("jarvis_upgrades_server.py (P1-P4)", 8096),
-        ("jarvis_bridge.py (WS)", 8765),
+        ("idus_api.py (core)", 8095),
+        ("idus_upgrades_server.py (P1-P4)", 8096),
+        ("idus_bridge.py (WS)", 8765),
         ("OBS WebSocket (optional)", 4455),
     ):
         print(f"  {label:<38} :{port} -> {'ONLINE' if _port_open(port) else 'OFFLINE'}")
@@ -57,13 +57,13 @@ def main():
 
     print("\n--- 4. Files & Configs ---")
     for rel in (
-        "hud/jarvis_hud.html",
+        "hud/idus_hud.html",
         "hud/hologram_3d.html",
         "config/volume_presets.json",
         "config/macros.json",
-        "jarvis_memory.db",
+        "idus_memory.db",
     ):
-        p = JARVIS_DIR / rel
+        p = IDUS_DIR / rel
         print(f"  {rel:<32}: {'OK' if p.exists() else 'MISSING'}")
 
     if _port_open(8096):

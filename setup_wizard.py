@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive first-run setup wizard for Jarvis Local AI.
+"""Interactive first-run setup wizard for Idus Local AI.
 
 Uses only the Python standard library so anyone can run it right after cloning:
     python setup_wizard.py              # interactive wizard
@@ -115,8 +115,8 @@ def build_brain_env(mode: str, ollama_model: str = "llama3.2", gemini_key: str =
         "CONFIRM_WHATSAPP": "true",
         "CONFIRM_EMAIL": "true",
         "CONFIRM_CALENDAR": "true",
-        "JARVIS_AUTO_SEND_WHATSAPP": "false",
-        "JARVIS_AUTO_CALL_WHATSAPP": "false",
+        "IDUS_AUTO_SEND_WHATSAPP": "false",
+        "IDUS_AUTO_CALL_WHATSAPP": "false",
     }
     if mode == "ollama":
         updates["LLAMA_API_BASE"] = "http://127.0.0.1:11434"
@@ -249,7 +249,7 @@ def run_interactive() -> int:
         print(f"  1. Make sure Ollama is running: ollama pull {ollama_model}")
     elif mode == "llama":
         print("  1. Copy start_llama.example.ps1 -> start_llama.ps1 and point it to your GGUF model")
-    print("  2. Double-click Start-Jarvis.bat (or run: powershell -NoProfile -ExecutionPolicy Bypass -File .\\start_jarvis_web.ps1)")
+    print("  2. Double-click Start-Idus.bat (or run: powershell -NoProfile -ExecutionPolicy Bypass -File .\\start_idus_web.ps1)")
     print("  3. Preview anytime with Try-Demo.bat (or: python run_demo.py)")
     return 0
 
