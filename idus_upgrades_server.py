@@ -178,6 +178,9 @@ class UpgradesHandler(BaseHTTPRequestHandler):
                 import idus_openwebui
                 return self._send_json(idus_openwebui.status())
 
+            if p == "/hud/3d":
+                return self._send_html(HUD_DIR / "synap_3d_workstation.html")
+
             if p == "/hud/audio":
                 import idus_audio
                 return self._send_json(idus_audio.get_audio_state())

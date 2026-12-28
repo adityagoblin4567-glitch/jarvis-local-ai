@@ -1943,7 +1943,7 @@ def handle(text: str, images: list[str] | None = None) -> str:
     elif intent == "search":
         reply = handle_search(text)
     elif intent == "hologram":
-        reply = "The old 3D Lab has been removed so we can build the new upgraded version."
+        reply = "Open the SYNAP 3D Workstation at http://127.0.0.1:8096/hud/3d (or click 4 3D LAB in the HUD)."
     else:
         reply = ask_llm(PERSONA, text, use_history=True, recalled_context="")
         _remember_turn(text, reply, extract_facts=True)

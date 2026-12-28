@@ -509,6 +509,16 @@ def try_execute(prompt: str, provider: str = "auto") -> Dict[str, Any]:
             except Exception as e:
                 res = _reply(False, f"Macro error: {e}", "macro")
 
+    # 6. SYNAP 3D Workstation
+    if res is None:
+        if re.search(r"\b(?:open|launch|show|start)\b.*\b(?:3d\s*lab|3d\s*workstation|workstation|synap|hologram\s*lab)\b", low):
+            res = _reply(
+                True,
+                "Opening SYNAP 3D Workstation.",
+                "open_3d",
+                ui_action={"type": "spawn_3d"},
+            )
+
     # 7. Daily Briefing
     if res is None:
         if re.search(r"\b(?:daily\s+briefing|show\s+(?:my\s+)?briefing|open\s+briefing|my\s+classes\s+today|what(?:'s|\s+is|\s+are)\s+(?:on\s+)?my\s+(?:calendar|schedule|classes)|check\s+(?:my\s+)?(?:calendar|emails?|gmail|inbox)|unread\s+emails?)\b", low):
