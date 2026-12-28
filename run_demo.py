@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent
 HUD_HTML = ROOT / "hud" / "idus_hud.html"
+WORKSTATION_3D_HTML = ROOT / "hud" / "synap_3d_workstation.html"
 
 SAMPLE_MEMORIES = [
     {
@@ -385,6 +386,9 @@ def create_demo_server(host: str = "127.0.0.1", port: int = 8097) -> ThreadingHT
                 return
             if path in ("/", "/hud"):
                 self._send_html(inject_demo_shim(HUD_HTML.read_bytes(), is_3d=False))
+                return
+            if path == "/hud/3d":
+                self._send_html(WORKSTATION_3D_HTML.read_bytes())
                 return
             if path == "/health":
                 self._send_json(200, {"ok": True, "service": "idus_demo", "demo_mode": True, "ts": time.time()})

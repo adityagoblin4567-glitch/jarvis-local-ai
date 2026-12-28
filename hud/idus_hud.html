@@ -357,6 +357,13 @@
     border: 1px solid rgba(56,243,255,0.3); padding: 5px 7px;
     font: 11px "Consolas", monospace; border-radius: 3px; margin-bottom: 6px;
   }
+  #ju3dModal {
+    position: fixed; inset: 22px; z-index: 88; display: none; flex-direction: column;
+    background: #020912; border: 1px solid #38f3ff; border-radius: 6px;
+    box-shadow: 0 0 40px rgba(56,243,255,0.28); overflow: hidden;
+  }
+  #ju3dModal.show { display: flex; }
+  #ju3dFrame { flex: 1; width: 100%; border: none; background: #020912; }
   #juToast {
     position: fixed; bottom: 18px; right: 18px; z-index: 99; display: none;
     background: rgba(4, 20, 34, 0.96); border: 1px solid #6ee7b7; color: #6ee7b7;
@@ -2007,6 +2014,7 @@
       <button class="ju-btn" id="juBtnMacros">MACROS</button>
       <button class="ju-btn" id="juBtnCall">CALL / MEDIA</button>
       <button class="ju-btn" id="juBtnRec">REC</button>
+      <button class="ju-btn green" id="juBtn3D">4 3D LAB</button>
       <button class="ju-btn amber" id="juBtnYT">YT</button>
       <button class="ju-btn" id="juBtnRing" title="Dark-room Ring Light">RING</button>
       <button class="ju-btn" id="juBtnFull" title="Toggle Fullscreen">FULL</button>
@@ -2023,6 +2031,17 @@
     <div id="juDrawer" class="ju-drawer">
       <div class="ju-drawer-hdr"><span id="juDrawerTitle">PANEL</span><button class="ju-btn" id="juDrawerClose">✕</button></div>
       <div id="juDrawerBody" class="ju-drawer-body"></div>
+    </div>
+
+    <div id="ju3dModal">
+      <div class="ju-drawer-hdr">
+        <span>IDUS // SYNAP 3D WORKSTATION</span>
+        <div style="display:flex; gap:6px;">
+          <button class="ju-btn green" id="ju3dPopout">POP OUT</button>
+          <button class="ju-btn amber" id="ju3dClose">✕ CLOSE</button>
+        </div>
+      </div>
+      <iframe id="ju3dFrame" allow="camera; microphone; fullscreen" src="about:blank"></iframe>
     </div>
   `);
 
@@ -2440,6 +2459,26 @@
   };
 
 
+  function open3D() {
+    // Release main HUD camera so Windows allows the 3D Workstation to grab the webcam
+    const mainVid = document.getElementById('camVideo');
+    if (mainVid && mainVid.srcObject) {
+      const btn = document.getElementById('btnHands') || document.getElementById('handsBtn');
+      if (btn && /ON/i.test(btn.textContent || '')) btn.click();
+      else { try { mainVid.srcObject.getTracks().forEach((t) => t.stop()); mainVid.srcObject = null; } catch {} }
+    }
+    const url = `${UPG}/hud/3d`;
+    document.getElementById('ju3dFrame').src = url;
+    document.getElementById('ju3dModal').classList.add('show');
+    document.getElementById('ju3dPopout').onclick = () => window.open(url, '_blank');
+  }
+  document.getElementById('juBtn3D').onclick = () => open3D();
+  document.getElementById('ju3dClose').onclick = () => {
+    document.getElementById('ju3dModal').classList.remove('show');
+    document.getElementById('ju3dFrame').src = 'about:blank';
+  };
+  window.idusOpen3D = open3D;
+
   async function loadYT() {
     try {
       const r = await apiGet('/hud/youtube/queue');
@@ -2701,9 +2740,12 @@
 
   function runUiAction(act) {
     if (!act || !act.type) return;
+    if (act.type === 'spawn_3d') {
+      if (typeof window.idusOpen3D === 'function') window.idusOpen3D();
+    }
   }
 
-  const CMD_HINT_RE = /^(?:(?:hey\s+idus|ok\s+idus|okay\s+idus|wake\s+up\s+idus|idus|please|just|can\s+you|could\s+you)\s+)*(?:(?:send|share|forward|take\s+(?:a\s+)?screenshot|screenshot|whatsapp|message|msg|text|dm|tell|draft)\b|(?:make\s+a\s+|start\s+a\s+|place\s+a\s+)?(?:video\s+|voice\s+|audio\s+)?(?:call|dial)\b|(?:set\s+)?(?:[\w.\-\s]{0,20})?(?:volume|vol|audio)\s+(?:to\s+)?\d+|(?:mute|unmute)\b|(?:activate|start|enable|switch\s+to|run|launch|open)?\s*(?:gaming|valorant|valo|study|focus|coding|work|normal|default)\s+mode\b|(?:daily\s+briefing|show\s+(?:my\s+)?briefing|open\s+briefing|my\s+classes|check\s+(?:my\s+)?(?:calendar|emails?|gmail|inbox)|unread\s+emails?)\b|(?:start|begin|stop|end)\s+(?:obs\s+)?recording\b|(?:save\s+replay|save\s+clip|clip\s+that)\b|(?:set\s+)?(?:screen\s+)?brightness\s+(?:to\s+)?\d+|(?:turn\s+)?ring\s*light\s+(?:on|off)\b|(?:enable|disable|toggle)\s+ring\s*light\b|(?:edit|auto[\s-]*edit|auto[\s-]*highlight|trim|slow[\s-]*mo(?:tion)?|add\s+captions?|turn\s+(?:it|this|that|the|my))\b.*|(?:make|do|create|give\s+me)\s+(?:it\s+)?(?:a\s+|an\s+)?(?:good\s+|nice\s+|cool\s+|quick\s+|viral\s+|hype\s+)?(?:edit|highlight|highlights|reel|short|shorts|montage)\b|\bhighlights?\b)/i;
+  const CMD_HINT_RE = /^(?:(?:open|launch|show|start)\s+(?:the\s+)?(?:3d\s*lab|3d\s*workstation|workstation|synap)\b|(?:hey\s+idus|ok\s+idus|okay\s+idus|wake\s+up\s+idus|idus|please|just|can\s+you|could\s+you)\s+)*(?:(?:send|share|forward|take\s+(?:a\s+)?screenshot|screenshot|whatsapp|message|msg|text|dm|tell|draft)\b|(?:make\s+a\s+|start\s+a\s+|place\s+a\s+)?(?:video\s+|voice\s+|audio\s+)?(?:call|dial)\b|(?:set\s+)?(?:[\w.\-\s]{0,20})?(?:volume|vol|audio)\s+(?:to\s+)?\d+|(?:mute|unmute)\b|(?:activate|start|enable|switch\s+to|run|launch|open)?\s*(?:gaming|valorant|valo|study|focus|coding|work|normal|default)\s+mode\b|(?:daily\s+briefing|show\s+(?:my\s+)?briefing|open\s+briefing|my\s+classes|check\s+(?:my\s+)?(?:calendar|emails?|gmail|inbox)|unread\s+emails?)\b|(?:start|begin|stop|end)\s+(?:obs\s+)?recording\b|(?:save\s+replay|save\s+clip|clip\s+that)\b|(?:set\s+)?(?:screen\s+)?brightness\s+(?:to\s+)?\d+|(?:turn\s+)?ring\s*light\s+(?:on|off)\b|(?:enable|disable|toggle)\s+ring\s*light\b|(?:edit|auto[\s-]*edit|auto[\s-]*highlight|trim|slow[\s-]*mo(?:tion)?|add\s+captions?|turn\s+(?:it|this|that|the|my))\b.*|(?:make|do|create|give\s+me)\s+(?:it\s+)?(?:a\s+|an\s+)?(?:good\s+|nice\s+|cool\s+|quick\s+|viral\s+|hype\s+)?(?:edit|highlight|highlights|reel|short|shorts|montage)\b|\bhighlights?\b)/i;
 
   function isLikelyCmd(txt) {
     const raw = (txt || '').trim();
@@ -2945,6 +2987,7 @@
 </style>
 <nav id="idusQuickDock" aria-label="Idus Quick Navigation">
   <a id="dockOpenWebUI" href="http://127.0.0.1:3000" target="_blank" rel="noopener" title="Open WebUI browser chat (:3000)">OPEN WEBUI</a>
+  <a id="dockOpen3D" class="dock-accent" href="http://127.0.0.1:8096/hud/3d" target="_blank" rel="noopener" title="Open SYNAP 3D Workstation">3D LAB</a>
   <button type="button" id="dockNotes">NOTES</button>
   <button type="button" id="dockPdfs">PDFs</button>
   <button type="button" id="dockChat">CHAT</button>
@@ -2958,6 +3001,8 @@
 <script>
   (function () {
     const isDemo = !!window.__IDUS_DEMO__;
+    const open3d = document.getElementById('dockOpen3D');
+    if (isDemo && open3d) { open3d.href = '/hud/3d'; }
     if (isDemo && openWebUI) {
       openWebUI.addEventListener('click', (e) => {
         e.preventDefault();

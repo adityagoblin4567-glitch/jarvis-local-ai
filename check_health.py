@@ -58,6 +58,7 @@ def main():
     print("\n--- 4. Files & Configs ---")
     for rel in (
         "hud/idus_hud.html",
+        "hud/synap_3d_workstation.html",
         "config/volume_presets.json",
         "config/macros.json",
         "idus_memory.db",

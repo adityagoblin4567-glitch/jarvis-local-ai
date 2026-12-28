@@ -90,6 +90,9 @@ def test_demo_server_http_endpoints():
         assert "window.__IDUS_DEMO__=true" in hud_html
         assert "DEMO MODE" in hud_html
 
+        h3d_html = urllib.request.urlopen(f"{base}/hud/3d", timeout=5).read().decode("utf-8")
+        assert "SYNAP 3D Workstation" in h3d_html
+
         health = json.loads(urllib.request.urlopen(f"{base}/health", timeout=5).read())
         assert health["ok"] is True and health["demo_mode"] is True
 

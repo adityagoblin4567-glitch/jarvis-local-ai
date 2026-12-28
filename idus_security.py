@@ -17,7 +17,7 @@ ALLOWED_ORIGINS = [
     for h in ("127.0.0.1", "localhost")
     for p in dict.fromkeys((API_PORT, UPGRADES_PORT))
 ]
-PUBLIC_PATHS = {"/", "/health", "/hud"}  # GET only, no private data
+PUBLIC_PATHS = {"/", "/health", "/hud", "/hud/3d"}  # GET only, no private data
 
 
 def get_token() -> str:
