@@ -4,8 +4,8 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT_DIR))
-import jarvis_whatsapp_call as wa
-from jarvis_config import CONFIG_DIR
+import idus_whatsapp_call as wa
+from idus_config import CONFIG_DIR
 
 user32 = ctypes.windll.user32
 

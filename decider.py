@@ -1,6 +1,6 @@
 import threading
 
-from jarvis_config import get_env
+from idus_config import get_env
 
 MODEL_ID = "ai-forever/FRIDA-Decisions-V2-1.8B"
 _decide = None

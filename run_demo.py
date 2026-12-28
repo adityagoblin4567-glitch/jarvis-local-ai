@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-setup interactive demo server for Jarvis Local AI.
+"""Zero-setup interactive demo server for Idus Local AI.
 
 Runs with ONLY the Python standard library — no GPU, no pip installs, no API keys,
 no Neo4j, and no Windows desktop automation required.
@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Tuple
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent
-HUD_HTML = ROOT / "hud" / "jarvis_hud.html"
+HUD_HTML = ROOT / "hud" / "idus_hud.html"
 HOLO_3D_HTML = ROOT / "hud" / "hologram_3d.html"
 
 SAMPLE_MEMORIES = [
@@ -70,7 +70,7 @@ SAMPLE_PDFS = [
     {
         "name": "Windows_Automation_Checklist.pdf",
         "title": "Windows_Automation_Checklist.pdf",
-        "parent": "Documents/Jarvis",
+        "parent": "Documents/Idus",
         "path": "demo://Windows_Automation_Checklist.pdf",
         "size": "640 KB",
         "source": "PDF",
@@ -120,10 +120,10 @@ SAMPLE_CONTACTS = [
 ]
 
 SAMPLE_FILES = [
-    {"title": "jarvis_security.py", "text": "Host, Origin, and Bearer token gate", "parent": "jarvis-local-ai", "source": "CODE", "time_str": "today", "type": "file"},
-    {"title": "jarvis_memory.py", "text": "SQLite WAL + bge-small-en-v1.5", "parent": "jarvis-local-ai", "source": "CODE", "time_str": "today", "type": "file"},
-    {"title": "jarvis_graph.py", "text": "Neo4j 2-hop knowledge graph", "parent": "jarvis-local-ai", "source": "CODE", "time_str": "today", "type": "file"},
-    {"title": "start_jarvis_web.ps1", "text": "Two-stage SSD-aware launcher", "parent": "jarvis-local-ai", "source": "SCRIPT", "time_str": "today", "type": "file"},
+    {"title": "idus_security.py", "text": "Host, Origin, and Bearer token gate", "parent": "idus-local-ai", "source": "CODE", "time_str": "today", "type": "file"},
+    {"title": "idus_memory.py", "text": "SQLite WAL + bge-small-en-v1.5", "parent": "idus-local-ai", "source": "CODE", "time_str": "today", "type": "file"},
+    {"title": "idus_graph.py", "text": "Neo4j 2-hop knowledge graph", "parent": "idus-local-ai", "source": "CODE", "time_str": "today", "type": "file"},
+    {"title": "start_idus_web.ps1", "text": "Two-stage SSD-aware launcher", "parent": "idus-local-ai", "source": "SCRIPT", "time_str": "today", "type": "file"},
 ]
 
 SAMPLE_LINKS = [
@@ -202,7 +202,7 @@ def get_demo_telemetry(start_ts: float) -> Dict[str, Any]:
         "procs": {
             "llama": {"mb": 2140.0, "count": 1},
             "open_webui": {"mb": 420.0, "count": 1},
-            "jarvis_api": {"mb": 92.0, "count": 1},
+            "idus_api": {"mb": 92.0, "count": 1},
             "neo4j": {"mb": 680.0, "count": 1},
             "wispr": {"mb": 145.0, "count": 1},
         },
@@ -242,13 +242,13 @@ def make_demo_reply(prompt: str) -> str:
         return (
             "[DEMO • safe draft mode]\n"
             "Draft created (nothing sent). Live defaults keep CONFIRM_WHATSAPP=true, CONFIRM_EMAIL=true, "
-            "and JARVIS_AUTO_SEND_WHATSAPP=false until you explicitly approve."
+            "and IDUS_AUTO_SEND_WHATSAPP=false until you explicitly approve."
         )
     if "cpu" in low or "ram" in low or "stat" in low:
         return (
             "[DEMO • live telemetry]\n"
             "Showing simulated host metrics so anyone can explore the HUD without installing dependencies. "
-            "Run Setup-Jarvis.bat (or `python setup_wizard.py`) to connect your real machine."
+            "Run Setup-Idus.bat (or `python setup_wizard.py`) to connect your real machine."
         )
     if "youtube" in low:
         return (
@@ -278,7 +278,7 @@ def inject_demo_shim(html_bytes: bytes, is_3d: bool = False) -> bytes:
         )
     shim = (
         "<script>(()=>{"
-        "window.__JARVIS_DEMO__=true;"
+        "window.__IDUS_DEMO__=true;"
         "const origFetch=window.fetch.bind(window);"
         "window.fetch=(u,o)=>{"
         "if(typeof u==='string'&&u.startsWith('http://127.0.0.1:8096')){"
@@ -391,7 +391,7 @@ def create_demo_server(host: str = "127.0.0.1", port: int = 8097) -> ThreadingHT
                 self._send_html(inject_demo_shim(HOLO_3D_HTML.read_bytes(), is_3d=True))
                 return
             if path == "/health":
-                self._send_json(200, {"ok": True, "service": "jarvis_demo", "demo_mode": True, "ts": time.time()})
+                self._send_json(200, {"ok": True, "service": "idus_demo", "demo_mode": True, "ts": time.time()})
                 return
             if path == "/hud/telemetry":
                 self._send_json(200, get_demo_telemetry(start_ts))
@@ -466,7 +466,7 @@ def create_demo_server(host: str = "127.0.0.1", port: int = 8097) -> ThreadingHT
                 self._send_json(200, {"ok": False, "demo": True, "note": "Open WebUI runs on :3000 in live mode."})
                 return
             if path == "/v1/models":
-                self._send_json(200, {"object": "list", "data": [{"id": "jarvis-demo", "object": "model", "owned_by": "jarvis-local-ai"}]})
+                self._send_json(200, {"object": "list", "data": [{"id": "idus-demo", "object": "model", "owned_by": "idus-local-ai"}]})
                 return
             self._send_json(404, {"error": f"Demo route not found: {path}"})
 
@@ -481,7 +481,7 @@ def create_demo_server(host: str = "127.0.0.1", port: int = 8097) -> ThreadingHT
                 self._send_json(200, {
                     "id": "chatcmpl-demo",
                     "object": "chat.completion",
-                    "model": "jarvis-demo",
+                    "model": "idus-demo",
                     "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
                 })
                 return

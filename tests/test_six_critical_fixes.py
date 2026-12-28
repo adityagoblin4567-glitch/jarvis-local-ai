@@ -29,14 +29,14 @@ def test_decider_imports_without_torch_and_defaults_trust_remote_code_false():
     assert decider.MODEL_ID
 
 
-def test_jarvis_brain_guards_optional_ml_imports():
-    src = (ROOT / "jarvis_brain.py").read_text(encoding="utf-8")
+def test_idus_brain_guards_optional_ml_imports():
+    src = (ROOT / "idus_brain.py").read_text(encoding="utf-8")
     assert "except ImportError:\n    hf_logging = None" in src
     assert "except (ImportError, ModuleNotFoundError, ValueError)" in src
 
 
-def test_jarvis_brain_no_hardcoded_local_model_or_disable_safety_hints():
-    src = (ROOT / "jarvis_brain.py").read_text(encoding="utf-8")
+def test_idus_brain_no_hardcoded_local_model_or_disable_safety_hints():
+    src = (ROOT / "idus_brain.py").read_text(encoding="utf-8")
     assert '"model": "local"' not in src
     assert '"model": model_name' in src
     assert "to auto-send.)_" not in src
@@ -46,7 +46,7 @@ def test_jarvis_brain_no_hardcoded_local_model_or_disable_safety_hints():
 
 
 def test_pending_action_queue_confirm_cancel_and_expiry():
-    brain_path = ROOT / "jarvis_brain.py"
+    brain_path = ROOT / "idus_brain.py"
     tree = ast.parse(brain_path.read_text(encoding="utf-8"))
     wanted_funcs = {"_queue_pending_action", "_handle_pending_action"}
     defs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted_funcs]
@@ -79,7 +79,7 @@ def test_pending_action_queue_confirm_cancel_and_expiry():
 
 
 def test_ask_llm_sends_configured_ollama_model_and_falls_back_to_cloud():
-    brain_path = ROOT / "jarvis_brain.py"
+    brain_path = ROOT / "idus_brain.py"
     tree = ast.parse(brain_path.read_text(encoding="utf-8"))
     defs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "ask_llm"]
     assert len(defs) == 1
@@ -128,6 +128,6 @@ def test_ask_llm_sends_configured_ollama_model_and_falls_back_to_cloud():
 def test_setup_py_renamed_to_setup_wizard_py():
     assert not (ROOT / "setup.py").exists()
     assert (ROOT / "setup_wizard.py").exists()
-    bat = (ROOT / "Setup-Jarvis.bat").read_text(encoding="utf-8")
+    bat = (ROOT / "Setup-Idus.bat").read_text(encoding="utf-8")
     assert "setup_wizard.py" in bat
     assert "setup.py" not in bat

@@ -1365,7 +1365,7 @@
         socketName: p.userData.attachedTo ? p.userData.attachedTo.socket.name : null,
       }));
       const blob = new Blob([JSON.stringify({ version: 3, model: state.model, parts: data }, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `jarvis_3d_${state.model}.json`; a.click();
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `idus_3d_${state.model}.json`; a.click();
       toast('Saved assembly blueprint (.json)');
     };
     document.getElementById('btnLoadJson').onclick = () => document.getElementById('jsonInput').click();
@@ -1419,7 +1419,7 @@
       new GLTFExporter().parse(root, (buf) => {
         const a = document.createElement('a');
         a.href = URL.createObjectURL(new Blob([buf], { type: 'model/gltf-binary' }));
-        a.download = `jarvis_3d_${state.model}.glb`; a.click();
+        a.download = `idus_3d_${state.model}.glb`; a.click();
         toast('Exported assembly (.glb)');
       }, (err) => toast('Export error: ' + err), { binary: true });
     };

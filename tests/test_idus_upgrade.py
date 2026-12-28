@@ -1,14 +1,14 @@
 """Regression tests for the Idus upgrade: optional fastembed, silent video FFmpeg safety,
-Idus/Jarvis wake prefixes, launcher auto-detection, and wake cleanup."""
+Idus/Idus wake prefixes, launcher auto-detection, and wake cleanup."""
 from __future__ import annotations
 
 import re
 from pathlib import Path
 from unittest.mock import patch
 
-import jarvis_commands
-import jarvis_highlight_editor as he
-import jarvis_recorder
+import idus_commands
+import idus_highlight_editor as he
+import idus_recorder
 import memory_store
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -61,7 +61,7 @@ def test_silent_video_commands_omit_missing_audio_stream(tmp_path: Path):
     assert "[aout]" in fc_hm
 
     with patch.object(he, "has_audio_stream", return_value=False):
-        cmd_ae = jarvis_recorder.build_ffmpeg_auto_edit_cmd(
+        cmd_ae = idus_recorder.build_ffmpeg_auto_edit_cmd(
             input_path=str(src),
             preset="short",
             output_path=str(out),
@@ -71,13 +71,13 @@ def test_silent_video_commands_omit_missing_audio_stream(tmp_path: Path):
 
 
 def test_idus_only_wake_prefixes_and_scripts():
-    assert jarvis_commands._strip_wake_prefix("Hey Idus make highlights") == "make highlights"
-    assert jarvis_commands._strip_wake_prefix("wake up idus whatsapp call to mummy") == "whatsapp call to mummy"
-    assert jarvis_commands._strip_wake_prefix("idus, edit it") == "edit it"
-    # Old Jarvis wake word is no longer stripped
-    assert jarvis_commands._strip_wake_prefix("Hey Jarvis edit it").lower().startswith("hey jarvis")
+    assert idus_commands._strip_wake_prefix("Hey Idus make highlights") == "make highlights"
+    assert idus_commands._strip_wake_prefix("wake up idus whatsapp call to mummy") == "whatsapp call to mummy"
+    assert idus_commands._strip_wake_prefix("idus, edit it") == "edit it"
+    # Old Idus wake word is no longer stripped
+    assert idus_commands._strip_wake_prefix("Hey Jarvis edit it").lower().startswith("hey jarvis")
 
-    wake_ps1 = (ROOT / "jarvis_wake.ps1").read_text(encoding="utf-8")
+    wake_ps1 = (ROOT / "idus_wake.ps1").read_text(encoding="utf-8")
     assert '"wake up idus"' in wake_ps1
     assert '"hey idus"' in wake_ps1
     assert '"wake up jarvis"' not in wake_ps1
@@ -85,11 +85,11 @@ def test_idus_only_wake_prefixes_and_scripts():
 
 
 def test_launchers_and_hud_rebrand_to_idus():
-    hud = (ROOT / "hud" / "jarvis_hud.html").read_text(encoding="utf-8")
+    hud = (ROOT / "hud" / "idus_hud.html").read_text(encoding="utf-8")
     hud3d = (ROOT / "hud" / "hologram_3d.html").read_text(encoding="utf-8")
-    ps1 = (ROOT / "launch_jarvis_hud.ps1").read_text(encoding="utf-8")
-    stop_ps1 = (ROOT / "stop_jarvis_web.ps1").read_text(encoding="utf-8")
-    bat = (ROOT / "Start-Jarvis.bat").read_text(encoding="utf-8")
+    ps1 = (ROOT / "launch_idus_hud.ps1").read_text(encoding="utf-8")
+    stop_ps1 = (ROOT / "stop_idus_web.ps1").read_text(encoding="utf-8")
+    bat = (ROOT / "Start-Idus.bat").read_text(encoding="utf-8")
 
     assert "<title>IDUS // HOLOGRAM WORKSPACE</title>" in hud
     assert "I.D.U.S // HOLOGRAM WORKSPACE" in hud
@@ -97,7 +97,7 @@ def test_launchers_and_hud_rebrand_to_idus():
     assert "label: 'IDUS'" in hud
     assert "ASK IDUS</button>" in hud
     assert "IDUS // 3D HOLOGRAM CO-PILOT WORKBENCH" in hud3d
-    assert "jarvis_wake\\.ps1" in stop_ps1
+    assert "idus_wake\\.ps1" in stop_ps1
     assert "frida-env" in bat
     assert "frida-env" in ps1
 
