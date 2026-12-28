@@ -117,58 +117,6 @@ def _handle_upload_and_ask(payload: dict) -> dict:
         return {"ok": False, "error": f"Unsupported file type ({mime}): {e}"}
 
 
-# --- 3D Lab Offline Voice Control (:8096) ---
-_VOICE3D_LOCK = threading.Lock()
-_VOICE3D_PROC = None
-_CMD3D_SEQ = 0
-_CMD3D_QUEUE: list[dict] = []
-
-
-def _voice3d_running() -> bool:
-    global _VOICE3D_PROC
-    return _VOICE3D_PROC is not None and _VOICE3D_PROC.poll() is None
-
-
-def _set_voice3d(enabled: bool) -> dict:
-    global _VOICE3D_PROC
-    script = Path(__file__).resolve().parent / "idus_3d_voice.ps1"
-    with _VOICE3D_LOCK:
-        if enabled:
-            if not script.exists():
-                return {"ok": False, "error": f"Missing {script.name}"}
-            if not _voice3d_running():
-                _VOICE3D_PROC = subprocess.Popen(
-                    ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", str(script)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-            return {"ok": True, "running": True, "seq": _CMD3D_SEQ}
-        if _voice3d_running():
-            try:
-                _VOICE3D_PROC.terminate()
-            except OSError as exc:
-                _log.debug("Failed terminating voice3d process: %s", exc)
-        _VOICE3D_PROC = None
-        return {"ok": True, "running": False, "seq": _CMD3D_SEQ}
-
-
-def _push_cmd3d(text: str) -> dict:
-    global _CMD3D_SEQ
-    with _VOICE3D_LOCK:
-        _CMD3D_SEQ += 1
-        item = {"seq": _CMD3D_SEQ, "text": text, "ts": time.time()}
-        _CMD3D_QUEUE.append(item)
-        if len(_CMD3D_QUEUE) > 40:
-            del _CMD3D_QUEUE[:-40]
-    return {"ok": True, "item": item}
-
-
-def _get_cmds3d(since: int) -> dict:
-    with _VOICE3D_LOCK:
-        items = [x for x in _CMD3D_QUEUE if x["seq"] > since]
-        return {"ok": True, "running": _voice3d_running(), "seq": _CMD3D_SEQ, "commands": items}
-
-
 class UpgradesHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):  # quiet logs
         return
@@ -226,19 +174,9 @@ class UpgradesHandler(BaseHTTPRequestHandler):
             if p in ("/", "/health"):
                 return self._send_json({"ok": True, "service": "idus_upgrades", "port": PORT, "ts": time.time()})
 
-            if p == "/hud/3d_voice":
-                return self._send_json({"ok": True, "running": _voice3d_running(), "seq": _CMD3D_SEQ})
-
-            if p == "/hud/3d_cmd":
-                since = int((qs.get("since") or ["0"])[0] or 0)
-                return self._send_json(_get_cmds3d(since))
-
             if p == "/hud/openwebui":
                 import idus_openwebui
                 return self._send_json(idus_openwebui.status())
-
-            if p == "/hud/3d":
-                return self._send_html(HUD_DIR / "hologram_3d.html")
 
             if p == "/hud/audio":
                 import idus_audio
@@ -333,12 +271,6 @@ class UpgradesHandler(BaseHTTPRequestHandler):
         p = urllib.parse.urlparse(self.path).path.rstrip("/")
         try:
             body = self._read_json()
-
-            if p == "/hud/3d_voice":
-                return self._send_json(_set_voice3d(bool(body.get("enabled", False))))
-
-            if p == "/hud/3d_cmd":
-                return self._send_json(_push_cmd3d(str(body.get("text") or "")))
 
             if p == "/hud/upload_and_ask":
                 return self._send_json(_handle_upload_and_ask(body))

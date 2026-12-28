@@ -1,8 +1,7 @@
 param(
     [ValidateSet("Fullscreen", "Maximized", "Windowed")]
     [string]$Mode = "Fullscreen",
-    [switch]$Briefing,
-    [switch]$Lab3D
+    [switch]$Briefing
 )
 
 $ErrorActionPreference = "SilentlyContinue"
@@ -27,7 +26,6 @@ New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
 $hudUrl = "http://127.0.0.1:8095/hud"
 $qs = @()
 if ($Briefing) { $qs += "briefing=1" }
-if ($Lab3D)    { $qs += "lab3d=1" }
 if ($qs.Count -gt 0) { $hudUrl += "?" + ($qs -join "&") }
 
 $mutex = New-Object System.Threading.Mutex($false, "Local\IdusHudLauncherMutex")

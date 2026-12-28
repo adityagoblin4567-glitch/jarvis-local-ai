@@ -86,7 +86,6 @@ def test_idus_only_wake_prefixes_and_scripts():
 
 def test_launchers_and_hud_rebrand_to_idus():
     hud = (ROOT / "hud" / "idus_hud.html").read_text(encoding="utf-8")
-    hud3d = (ROOT / "hud" / "hologram_3d.html").read_text(encoding="utf-8")
     ps1 = (ROOT / "launch_idus_hud.ps1").read_text(encoding="utf-8")
     stop_ps1 = (ROOT / "stop_idus_web.ps1").read_text(encoding="utf-8")
     bat = (ROOT / "Start-Idus.bat").read_text(encoding="utf-8")
@@ -96,7 +95,6 @@ def test_launchers_and_hud_rebrand_to_idus():
     assert "<span>IDUS API</span>" in hud
     assert "label: 'IDUS'" in hud
     assert "ASK IDUS</button>" in hud
-    assert "IDUS // 3D HOLOGRAM CO-PILOT WORKBENCH" in hud3d
     assert "idus_wake\\.ps1" in stop_ps1
     assert "frida-env" in bat
     assert "frida-env" in ps1
