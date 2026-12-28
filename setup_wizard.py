@@ -27,7 +27,7 @@ OPTIONAL_EXTRAS = {
     "cloud": ("Gemini & Claude SDKs (recommended if using API keys)", ["google-genai", "anthropic"]),
     "windows": ("Windows audio, brightness & window automation", ["pycaw", "comtypes", "pywinauto", "pywin32"]),
     "obs": ("OBS Studio recording control", ["obsws-python"]),
-    "voice": ("Offline wake-word detection ('Jarvis')", ["openwakeword", "onnxruntime", "sounddevice"]),
+    "voice": ("Offline wake-word detection ('Idus')", ["openwakeword", "onnxruntime", "sounddevice"]),
     "pdf": ("Enhanced PDF table/layout parsing", ["pymupdf", "pdfplumber"]),
 }
 

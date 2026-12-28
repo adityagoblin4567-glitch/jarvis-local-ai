@@ -1,4 +1,4 @@
-"""Natural Command Router for Jarvis Hologram Ask Bar.
+"""Natural Command Router for Idus Hologram Ask Bar.
 
 Supports:
 - WhatsApp media & live screenshots: videos, PDFs, images, documents, and live screen capture
@@ -27,7 +27,7 @@ _EXT_TO_KIND = {
 
 def _strip_wake_prefix(text: str) -> str:
     t = (text or "").strip()
-    t = re.sub(r"^(?:(?:hey|ok|okay)\s+(?:idus|jarvis)|idus|jarvis|please|can\s+you|could\s+you|bro)\b[\s,:-]*", "", t, flags=re.I)
+    t = re.sub(r"^(?:(?:hey|ok|okay|wake\s+up|open|hello)\s+idus|idus|please|can\s+you|could\s+you|bro)\b[\s,:-]*", "", t, flags=re.I)
     t = re.sub(r"^(?:please|just)\b[\s,:-]*", "", t, flags=re.I)
     return t.strip()
 

@@ -1,9 +1,9 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title Jarvis Local AI - Interactive Demo
+title Idus AI - Interactive Demo
 echo.
-echo  Starting zero-setup Jarvis HUD Demo (no GPU, API keys, or extra installs needed)...
+echo  Starting zero-setup Idus HUD Demo (no GPU, API keys, or extra installs needed)...
 echo.
 where py >nul 2>&1
 if %ERRORLEVEL% EQU 0 (

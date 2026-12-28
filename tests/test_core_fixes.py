@@ -325,8 +325,9 @@ def test_hud_launcher_regex_only_matches_real_hud_windows():
     m = re.search(r'-match "([^"]+)"\s*\n\s*\}\s*\|\s*Select-Object', ps1)
     assert m is not None
     pat = re.compile(m.group(1), re.IGNORECASE)
-    assert pat.search("JARVIS // HOLOGRAM WORKSPACE")
-    assert pat.search("JARVIS // 3D HOLOGRAM CO-PILOT WORKBENCH")
+    assert pat.search("IDUS // HOLOGRAM WORKSPACE")
+    assert pat.search("I.D.U.S // 3D HOLOGRAM CO-PILOT WORKBENCH")
+    assert not pat.search("JARVIS // HOLOGRAM WORKSPACE")
     assert not pat.search("Review GitHub repository and suggest improvements - jarvis-local-ai - Antigravity - Brave")
     assert not pat.search("adityagoblin4567-glitch/jarvis-local-ai - GitHub - Chrome")
 

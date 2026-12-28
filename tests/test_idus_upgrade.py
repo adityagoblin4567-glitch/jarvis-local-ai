@@ -70,10 +70,18 @@ def test_silent_video_commands_omit_missing_audio_stream(tmp_path: Path):
     assert "crop=1080:1920" in cmd_ae[cmd_ae.index("-vf") + 1]
 
 
-def test_idus_and_jarvis_wake_prefixes():
+def test_idus_only_wake_prefixes_and_scripts():
     assert jarvis_commands._strip_wake_prefix("Hey Idus make highlights") == "make highlights"
-    assert jarvis_commands._strip_wake_prefix("idus, whatsapp call to mummy") == "whatsapp call to mummy"
-    assert jarvis_commands._strip_wake_prefix("Hey Jarvis whatsapp call to mummy") == "whatsapp call to mummy"
+    assert jarvis_commands._strip_wake_prefix("wake up idus whatsapp call to mummy") == "whatsapp call to mummy"
+    assert jarvis_commands._strip_wake_prefix("idus, edit it") == "edit it"
+    # Old Jarvis wake word is no longer stripped
+    assert jarvis_commands._strip_wake_prefix("Hey Jarvis edit it").lower().startswith("hey jarvis")
+
+    wake_ps1 = (ROOT / "jarvis_wake.ps1").read_text(encoding="utf-8")
+    assert '"wake up idus"' in wake_ps1
+    assert '"hey idus"' in wake_ps1
+    assert '"wake up jarvis"' not in wake_ps1
+    assert '"hey jarvis"' not in wake_ps1
 
 
 def test_launchers_and_hud_rebrand_to_idus():
@@ -85,6 +93,9 @@ def test_launchers_and_hud_rebrand_to_idus():
 
     assert "<title>IDUS // HOLOGRAM WORKSPACE</title>" in hud
     assert "I.D.U.S // HOLOGRAM WORKSPACE" in hud
+    assert "<span>IDUS API</span>" in hud
+    assert "label: 'IDUS'" in hud
+    assert "ASK IDUS</button>" in hud
     assert "IDUS // 3D HOLOGRAM CO-PILOT WORKBENCH" in hud3d
     assert "jarvis_wake\\.ps1" in stop_ps1
     assert "frida-env" in bat
@@ -94,6 +105,6 @@ def test_launchers_and_hud_rebrand_to_idus():
     assert m is not None
     rx = re.compile(m.group(1), re.I)
     assert rx.search("I.D.U.S // HOLOGRAM WORKSPACE")
-    assert rx.search("J.A.R.V.I.S // HOLOGRAM WORKSPACE")
     assert rx.search("IDUS // 3D HOLOGRAM CO-PILOT")
+    assert not rx.search("J.A.R.V.I.S // HOLOGRAM WORKSPACE")
     assert not rx.search("Review GitHub repository - jarvis-local-ai - Antigravity - Brave")

@@ -127,12 +127,12 @@ SAMPLE_FILES = [
 ]
 
 SAMPLE_LINKS = [
-    ("Jarvis Core", "system", "ROUTES_VIA", "Hybrid Router", "system"),
+    ("Idus Core", "system", "ROUTES_VIA", "Hybrid Router", "system"),
     ("Hybrid Router", "system", "DEFAULTS_TO", "Local LLM", "concept"),
     ("Hybrid Router", "system", "ESCALATES_TO", "Gemini / Claude", "concept"),
-    ("Jarvis Core", "system", "STORES_IN", "SQLite WAL", "concept"),
+    ("Idus Core", "system", "STORES_IN", "SQLite WAL", "concept"),
     ("SQLite WAL", "concept", "SYNCS_WITH", "Neo4j Graph", "concept"),
-    ("Jarvis Core", "system", "GUARDS_WITH", "Token Auth", "concept"),
+    ("Idus Core", "system", "GUARDS_WITH", "Token Auth", "concept"),
     ("Capstone Demo", "event", "USES", "GraphRAG", "concept"),
     ("GraphRAG", "concept", "COMBINES", "SQLite WAL", "concept"),
     ("GraphRAG", "concept", "COMBINES", "Neo4j Graph", "concept"),

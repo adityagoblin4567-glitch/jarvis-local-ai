@@ -237,7 +237,7 @@ def build_briefing(ask_llm_fn=None, force: bool = False) -> str:
     if callable(ask_llm_fn):
         try:
             prompt = (
-                "Give a brief, crisp Jarvis-style spoken summary (max 6 short lines, no markdown clutter) "
+                "Give a brief, crisp Idus-style spoken summary (max 6 short lines, no markdown clutter) "
                 "of this daily briefing:\n\n" + raw_summary
             )
             llm_reply = ask_llm_fn(prompt)

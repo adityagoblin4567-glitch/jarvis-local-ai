@@ -57,7 +57,7 @@ def route(text: str):
         "questions": {
             "intent": {
                 "type": "choice",
-                "instructions": "Choose the single best Jarvis action for the user's request.",
+                "instructions": "Choose the single best Idus action for the user's request.",
                 "criteria": ROUTE_CRITERIA,
             }
         },
