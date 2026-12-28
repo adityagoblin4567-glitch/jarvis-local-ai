@@ -23,7 +23,6 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent
 HUD_HTML = ROOT / "hud" / "idus_hud.html"
-HOLO_3D_HTML = ROOT / "hud" / "hologram_3d.html"
 
 SAMPLE_MEMORIES = [
     {
@@ -387,9 +386,6 @@ def create_demo_server(host: str = "127.0.0.1", port: int = 8097) -> ThreadingHT
             if path in ("/", "/hud"):
                 self._send_html(inject_demo_shim(HUD_HTML.read_bytes(), is_3d=False))
                 return
-            if path == "/hud/3d":
-                self._send_html(inject_demo_shim(HOLO_3D_HTML.read_bytes(), is_3d=True))
-                return
             if path == "/health":
                 self._send_json(200, {"ok": True, "service": "idus_demo", "demo_mode": True, "ts": time.time()})
                 return
@@ -459,9 +455,7 @@ def create_demo_server(host: str = "127.0.0.1", port: int = 8097) -> ThreadingHT
             if path == "/hud/staged_file":
                 self._send_json(200, {"ok": True, "file": None, "demo": True})
                 return
-            if path == "/hud/3d_cmd":
-                self._send_json(200, {"commands": [], "seq": 0})
-                return
+
             if path == "/hud/openwebui":
                 self._send_json(200, {"ok": False, "demo": True, "note": "Open WebUI runs on :3000 in live mode."})
                 return
@@ -512,7 +506,7 @@ def create_demo_server(host: str = "127.0.0.1", port: int = 8097) -> ThreadingHT
             if path == "/hud/youtube/approve":
                 self._send_json(200, {"ok": False, "demo": True, "error": "Uploads are disabled in demo mode."})
                 return
-            if path in ("/hud/youtube/draft", "/hud/youtube/reject", "/hud/3d_voice", "/hud/gesture"):
+            if path in ("/hud/youtube/draft", "/hud/youtube/reject", "/hud/gesture"):
                 self._send_json(200, {"ok": True, "demo": True})
                 return
             self._send_json(200, {"ok": True, "demo": True, "note": "Action simulated in demo mode."})
@@ -529,10 +523,8 @@ def main(argv: List[str] | None = None) -> int:
 
     server = create_demo_server(host=args.host, port=args.port)
     url = f"http://{args.host}:{args.port}/hud"
-    url_3d = f"http://{args.host}:{args.port}/hud/3d"
     print("\n=== Idus AI — Zero-Setup Demo Mode ===")
     print(f"  HUD Dashboard   : {url}")
-    print(f"  3D Hologram     : {url_3d}")
     print("  Press Ctrl+C to stop.\n")
 
     if not args.no_browser:

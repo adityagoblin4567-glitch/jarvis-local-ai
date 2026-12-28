@@ -4,7 +4,7 @@ Supports:
 - WhatsApp media & live screenshots: videos, PDFs, images, documents, and live screen capture
 - WhatsApp text messages (auto-send or draft)
 - WhatsApp voice & video calls
-- Master & per-app volume, workspace macros, 3D Lab, daily briefing, OBS recording, brightness/ring light
+- Master & per-app volume, workspace macros, daily briefing, OBS recording, brightness/ring light
 
 Non-command AI questions and explicit @gemini / @claude / @local overrides return {"handled": False}.
 """
@@ -508,22 +508,6 @@ def try_execute(prompt: str, provider: str = "auto") -> Dict[str, Any]:
                         res = _reply(False, f"Mode '{mode_word}' failed: {r.get('error')}", "macro", data=r)
             except Exception as e:
                 res = _reply(False, f"Macro error: {e}", "macro")
-
-    # 6. 3D Hologram Lab
-    if res is None:
-        m_3d = re.search(
-            r"\b(?:open|launch|show|start|build|make|create)\b.*\b(3d\s*lab|hologram\s*lab|3d\s*hologram|robotic\s*arm|robo\s*arm|roboarm|3d\s*drone|arc\s*reactor|3d\s*sandbox)\b",
-            low,
-        )
-        if m_3d:
-            what = m_3d.group(1)
-            model = "drone" if "drone" in what else ("reactor" if "reactor" in what else ("sandbox" if "sandbox" in what else "roboarm"))
-            res = _reply(
-                True,
-                f"Opening 3D Hologram Workbench ({model.upper()}).",
-                "open_3d",
-                ui_action={"type": "spawn_3d", "model": model},
-            )
 
     # 7. Daily Briefing
     if res is None:

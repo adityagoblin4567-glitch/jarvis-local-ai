@@ -38,11 +38,6 @@ LAST_HAND_TS = 0.0
 _BG_TASKS: set[asyncio.Task] = set()
 _log = get_logger("IdusBridge")
 
-_SPAWN_3D_RE = re.compile(
-    r"\b(?:make|show|open|launch|spawn|build|create)\b.*\b(?:3d\s*hologram|hologram\s*lab|robotic\s*arm|roboarm|3d\s*drone|arc\s*reactor)\b",
-    re.IGNORECASE,
-)
-
 try:
     psutil.cpu_percent(interval=None)
 except Exception:
@@ -156,7 +151,7 @@ async def _handle_message(ws, msg: dict):
         await _broadcast(evt, exclude=ws)
         return
 
-    if mtype in ("open_pdfs", "open_chat", "set_panel", "voice_level", "spawn_3d", "open_briefing", "3d_cmd", "ring_light"):
+    if mtype in ("open_pdfs", "open_chat", "set_panel", "voice_level", "open_briefing", "ring_light"):
         safe_msg = {"type": mtype}
         for k in ("model", "panel", "level", "text", "mode"):
             if k in msg and isinstance(msg[k], (str, int, float, bool)):
@@ -190,13 +185,6 @@ async def _handle_message(ws, msg: dict):
             messages = [{"role": "user", "content": str(msg.get("text") or "")}]
         prompt = str(msg.get("text") or (messages[-1].get("content") if messages else ""))
         provider = str(msg.get("provider") or "auto").lower()
-
-        if _SPAWN_3D_RE.search(prompt):
-            low = prompt.lower()
-            model = "drone" if "drone" in low else ("reactor" if "reactor" in low else "roboarm")
-            await _broadcast({"type": "spawn_3d", "model": model})
-            await _broadcast({"type": "reply", "reply": f"Launching interactive 3D hologram: **{model}**.", "meta": "3D LAB", "force_panel": False})
-            return
 
         await _broadcast({"type": "status", "thinking": True})
         try:
