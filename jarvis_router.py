@@ -145,7 +145,7 @@ def _call_local(prompt: str, system: str = "", messages: Optional[List[dict]] = 
             return {"ok": True, "provider": "local", "model": model_name, "reply": text, "citations": []}
         except Exception as e:
             last_err = e
-    return {"ok": False, "provider": "local", "error": f"Local Jarvis/llama unreachable: {last_err}", "citations": []}
+    return {"ok": False, "provider": "local", "error": f"Local Idus/llama unreachable: {last_err}", "citations": []}
 
 
 def _extract_gemini_citations(interaction) -> List[dict]:
@@ -300,7 +300,7 @@ def route_query(
             image_mime = image_mime or (mimetypes.guess_type(str(p))[0] or "image/png")
 
     chosen, reason = classify_provider(prompt or "", requested=provider, has_image=bool(image_bytes))
-    sys_msg = system or "You are Jarvis, a concise, analytical desktop AI assistant."
+    sys_msg = system or "You are Idus, a concise, analytical desktop AI assistant."
 
     if chosen == "gemini":
         res = _call_gemini(

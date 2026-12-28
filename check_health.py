@@ -23,7 +23,7 @@ def _pkg_ok(mod_name: str) -> str:
 
 
 def main():
-    print("=== JARVIS ALL-PHASES HEALTH CHECK ===")
+    print("=== IDUS ALL-PHASES HEALTH CHECK ===")
     print(f"JARVIS_DIR: {JARVIS_DIR}")
 
     print("\n--- 1. Services & Ports ---")

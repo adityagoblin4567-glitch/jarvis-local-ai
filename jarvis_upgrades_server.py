@@ -392,7 +392,7 @@ class UpgradesHandler(BaseHTTPRequestHandler):
             if p == "/hud/notify":
                 import jarvis_notify
                 return self._send_json(jarvis_notify.send_alert(
-                    str(body.get("title") or "Jarvis Alert"),
+                    str(body.get("title") or "Idus Alert"),
                     str(body.get("body") or ""),
                 ))
 

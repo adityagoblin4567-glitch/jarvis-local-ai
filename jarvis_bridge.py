@@ -210,7 +210,7 @@ async def _handle_message(ws, msg: dict):
                     180.0,
                 )
                 if res.get("ok"):
-                    meta = f"JARVIS // {str(res.get('provider', 'local')).upper()}"
+                    meta = f"IDUS // {str(res.get('provider', 'local')).upper()}"
                     await _broadcast({
                         "type": "reply",
                         "reply": res.get("reply_with_citations") or res.get("reply", ""),
@@ -227,9 +227,9 @@ async def _handle_message(ws, msg: dict):
                 180.0,
             )
             reply = ((res.get("choices") or [{}])[0].get("message") or {}).get("content") or "(No reply)"
-            await _broadcast({"type": "reply", "reply": reply, "meta": "JARVIS // LOCAL", "force_panel": False})
+            await _broadcast({"type": "reply", "reply": reply, "meta": "IDUS // LOCAL", "force_panel": False})
         except Exception as e:
-            await _broadcast({"type": "reply", "reply": f"Jarvis API error: {e}", "meta": "ERROR", "force_panel": False})
+            await _broadcast({"type": "reply", "reply": f"Idus API error: {e}", "meta": "ERROR", "force_panel": False})
         finally:
             await _broadcast({"type": "status", "thinking": False})
         return
@@ -248,7 +248,7 @@ async def _handle_message(ws, msg: dict):
                 180.0,
             )
             if res.get("ok"):
-                meta = f"JARVIS // {name} ({res.get('chars_read', 0)} chars)"
+                meta = f"IDUS // {name} ({res.get('chars_read', 0)} chars)"
                 await _broadcast({"type": "reply", "reply": res.get("reply", ""), "meta": meta, "force_panel": True})
             else:
                 await _broadcast({"type": "reply", "reply": f"PDF error: {res.get('error')}", "meta": "PDF ERROR", "force_panel": True})

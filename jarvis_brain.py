@@ -1955,7 +1955,7 @@ def handle(text: str, images: list[str] | None = None) -> str:
 
 if __name__ == "__main__":
     n = sync_contacts()
-    print(f"Jarvis online (FRIDA + MiniCPM-o 4.5 + Memory + Gmail + Calendar | {n} contacts). Type 'exit' to quit.\n")
+    print(f"Idus online (FRIDA + MiniCPM-o 4.5 + Memory + Gmail + Calendar | {n} contacts). Type 'exit' to quit.\n")
     while True:
         try:
             user_in = _cli_input("You: ").strip()
@@ -1964,6 +1964,6 @@ if __name__ == "__main__":
         if not user_in or user_in.lower() in ("exit", "quit"):
             break
         try:
-            print(f"Jarvis: {handle(user_in)}\n")
+            print(f"Idus: {handle(user_in)}\n")
         except requests.exceptions.ConnectionError:
-            print(f"Jarvis: MiniCPM-o 4.5 isn't running on {LLM_URL}. Start 'llama serve' in another window first.\n")
+            print(f"Idus: MiniCPM-o 4.5 isn't running on {LLM_URL}. Start 'llama serve' in another window first.\n")

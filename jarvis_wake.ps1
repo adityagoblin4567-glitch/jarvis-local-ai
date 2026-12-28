@@ -56,11 +56,11 @@ try {
     $psHudPath = Join-Path $PSScriptRoot "launch_jarvis_hud.ps1"
     $eventIds = @("JarvisRec", "JarvisRej", "JarvisState", "JarvisComp", "JarvisSig")
     $phrases = @(
-        "wake up jarvis",
-        "hey jarvis",
-        "jarvis wake up",
-        "hello jarvis",
-        "open jarvis"
+        "wake up idus",
+        "hey idus",
+        "idus wake up",
+        "hello idus",
+        "open idus"
     )
 
     Write-WakeLog ("[START] Self-healing wake listener active ({0}) | minConf={1} | noiseWeight={2}" -f $chosen.Culture.Name, $MinConf, $NoiseWeight)
@@ -98,7 +98,7 @@ try {
             Register-ObjectEvent -InputObject $engine -EventName AudioSignalProblemOccurred -SourceIdentifier "JarvisSig" | Out-Null
 
             $engine.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Multiple)
-            Write-WakeLog ("[READY] Listening ({0}) | minConf={1} | noiseWeight={2} | Say 'Wake up Jarvis' or 'Hey Jarvis'" -f $chosen.Culture.Name, $MinConf, $NoiseWeight)
+            Write-WakeLog ("[READY] Listening ({0}) | minConf={1} | noiseWeight={2} | Say 'Wake up Idus' or 'Hey Idus'" -f $chosen.Culture.Name, $MinConf, $NoiseWeight)
 
             $needRestart = $false
             $stoppedSince = $null

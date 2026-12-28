@@ -18,7 +18,7 @@ import sys
 import time
 from pathlib import Path
 
-from jarvis_config import JARVIS_DIR, LOGS_DIR, get_float, get_int
+from jarvis_config import JARVIS_DIR, LOGS_DIR, get_env, get_float, get_int
 
 MUTEX_NAME = "Local\\JarvisWakeListenerMutex"
 
@@ -89,7 +89,7 @@ def _launch_hud(fullscreen_mode: str = "fullscreen"):
 def run(threshold: float, vad_threshold: float, cooldown_sec: int, debug: bool, test_mode: bool):
     mutex_handle = _acquire_single_instance_mutex()
     if not mutex_handle:
-        print("[JARVIS WAKE] Another wake listener is already running. Exiting.", flush=True)
+        print("[IDUS WAKE] Another wake listener is already running. Exiting.", flush=True)
         return 0
 
     try:
@@ -102,17 +102,25 @@ def run(threshold: float, vad_threshold: float, cooldown_sec: int, debug: bool, 
         print('Install with: pip install --no-deps "openwakeword>=0.5.0,<1" && pip install onnxruntime sounddevice numpy scipy scikit-learn tqdm requests')
         return 1
 
-    # One-time download of hey_jarvis + shared ONNX models
-    try:
-        openwakeword.utils.download_models(model_names=["hey_jarvis"])
-    except TypeError:
+    custom_model = get_env("OWW_MODEL_PATH", "").strip()
+    if custom_model and Path(custom_model).exists():
+        wake_models = [custom_model]
+        model_label = Path(custom_model).stem
+    else:
+        wake_models = ["hey_jarvis"]
+        model_label = "hey_jarvis"
+        # One-time download of shared ONNX model (no pre-trained 'hey_idus' exists in openWakeWord;
+        # use jarvis_wake.ps1 for 'Hey Idus' / 'Wake up Idus' out of the box, or set OWW_MODEL_PATH).
         try:
-            openwakeword.utils.download_models(["hey_jarvis"])
-        except Exception as e:
-            _log(f"[WARN] download_models failed (using cached if present): {e}")
+            openwakeword.utils.download_models(model_names=wake_models)
+        except TypeError:
+            try:
+                openwakeword.utils.download_models(wake_models)
+            except Exception as e:
+                _log(f"[WARN] download_models failed (using cached if present): {e}")
 
     model = Model(
-        wakeword_models=["hey_jarvis"],
+        wakeword_models=wake_models,
         inference_framework="onnx",
         vad_threshold=vad_threshold,
     )
@@ -121,7 +129,7 @@ def run(threshold: float, vad_threshold: float, cooldown_sec: int, debug: bool, 
     CHUNK = 1280  # 80 ms frames required by openWakeWord
     last_trigger = 0.0
 
-    _log(f"openWakeWord listening ('hey_jarvis') | threshold={threshold:.2f} | vad={vad_threshold:.2f} | cooldown={cooldown_sec}s")
+    _log(f"[IDUS WAKE] openWakeWord listening ({model_label}) | threshold={threshold:.2f} | vad={vad_threshold:.2f} | cooldown={cooldown_sec}s")
     if test_mode:
         print("[TEST MODE] Audio pipeline initialized successfully. Exiting.", flush=True)
         return 0
@@ -131,10 +139,10 @@ def run(threshold: float, vad_threshold: float, cooldown_sec: int, debug: bool, 
             audio, _overflow = stream.read(CHUNK)
             pcm = np.squeeze(audio)
             scores = model.predict(pcm)
-            score = float(scores.get("hey_jarvis", 0.0))
+            score = float(scores.get(model_label, 0.0))
 
             if debug and score >= 0.15:
-                print(f"  hey_jarvis score={score:.3f}", flush=True)
+                print(f"  {model_label} score={score:.3f}", flush=True)
 
             if score >= threshold:
                 now = time.time()
@@ -147,8 +155,8 @@ def run(threshold: float, vad_threshold: float, cooldown_sec: int, debug: bool, 
                     continue
                 last_trigger = now
                 model.reset()
-                _log(f"TRIGGER 'hey_jarvis' (score={score:.3f})")
-                _speak_async("Online and ready.")
+                _log(f"[IDUS WAKE] TRIGGER '{model_label}' (score={score:.3f})")
+                _speak_async("Idus online and ready.")
                 _launch_hud()
 
 

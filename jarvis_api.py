@@ -163,7 +163,7 @@ def _run_jarvis(messages: list[dict]) -> str:
         except TypeError:
             reply = jarvis_brain.handle(user_text)
         except Exception as e:
-            reply = f"Jarvis encountered an error (make sure llama-server is running on port 8080): {e}"
+            reply = f"Idus encountered an error (make sure llama-server is running on port 8080): {e}"
 
     return _format_for_webui(reply)
 

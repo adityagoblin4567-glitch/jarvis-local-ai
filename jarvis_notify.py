@@ -67,7 +67,7 @@ def send_whatsapp_cloud(text: str) -> dict:
 
 def send_alert(title: str, body: str) -> dict:
     """Broadcast an alert to every configured phone channel."""
-    msg = f"JARVIS // {title}\n\n{body}"
+    msg = f"IDUS // {title}\n\n{body}"
     results = {}
     if get_env("TELEGRAM_BOT_TOKEN") and get_env("TELEGRAM_ALLOWED_CHAT_ID"):
         results["telegram"] = send_telegram(msg)

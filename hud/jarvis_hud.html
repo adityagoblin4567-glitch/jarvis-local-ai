@@ -393,7 +393,7 @@
     <div class="row"><span>CPU LOAD</span><span id="cpuTxt">--%</span></div>
     <div class="bar"><i id="cpuBar" style="width:0%"></i></div>
     <div class="row"><span>LLAMA :8080</span><span id="llamaTxt">CHECKING</span></div>
-    <div class="row"><span>JARVIS API</span><span id="apiTxt">CHECKING</span></div>
+    <div class="row"><span>IDUS API</span><span id="apiTxt">CHECKING</span></div>
     <div class="row"><span>NEO4J GRAPH</span><span id="neoTxt">CHECKING</span></div>
     <div class="sub-title">STACK FOOTPRINT</div>
     <div id="procList"></div>
@@ -444,7 +444,7 @@
   <!-- Compact HUD Banner for Short Answers -->
   <div id="quickBanner" class="quick-banner">
     <div class="quick-banner-head">
-      <span id="quickBannerTitle">JARVIS</span>
+      <span id="quickBannerTitle">IDUS</span>
       <div style="display:flex;gap:6px;">
         <button id="btnQuickToChat" class="mini-btn primary">OPEN CHAT</button>
         <button id="btnQuickClose" class="mini-btn">HIDE</button>
@@ -465,7 +465,7 @@
     </div>
   </div>
 
-  <!-- Always-Ready Jarvis Command Bar -->
+  <!-- Always-Ready Idus Command Bar -->
   <div class="cmd-wrap">
     <input id="cmdInput" type="text" placeholder="Ask Idus anything, solve a problem, or click PDFs in the hologram... (/ to focus)" />
     <button id="btnSend">ASK</button>
@@ -507,13 +507,13 @@
     const panels = ['CORE', 'TELEMETRY', 'GRAPH'];
 
     const MODULE_NODES = [
-      { id: 0, key: 'jarvis',   label: 'JARVIS',   x:   0, y:   0, z:   0, r: 6.0, color: '56,243,255',  hint: 'Focus prompt / open chat' },
+      { id: 0, key: 'jarvis',   label: 'IDUS',   x:   0, y:   0, z:   0, r: 6.0, color: '56,243,255',  hint: 'Focus prompt / open chat' },
       { id: 1, key: 'pdfs',     label: 'PDFs',     x: 138, y: -42, z:  58, r: 5.6, color: '110,231,183', hint: 'Click to list & select PDFs' },
       { id: 2, key: 'openui',   label: 'OPENUI',   x:-132, y: -34, z:  52, r: 4.5, color: '125,211,252', hint: 'Open WebUI (:3000)' },
       { id: 3, key: 'llama',    label: 'LLAMA',    x: -88, y:  92, z: -48, r: 4.5, color: '167,139,250', hint: 'Local model status' },
       { id: 4, key: 'neo4j',    label: 'NEO4J',    x:  94, y:  88, z: -64, r: 4.6, color: '94,234,212',  hint: 'Switch to 3D Knowledge Graph' },
       { id: 5, key: 'wispr',    label: 'WISPR',    x:   6, y:-112, z: -56, r: 4.1, color: '56,243,255',  hint: 'Dictation status' },
-      { id: 6, key: 'chats',    label: 'CHATS',    x:  44, y:  34, z: 136, r: 4.6, color: '56,243,255',  hint: 'Browse past Jarvis chats' },
+      { id: 6, key: 'chats',    label: 'CHATS',    x:  44, y:  34, z: 136, r: 4.6, color: '56,243,255',  hint: 'Browse past Idus chats' },
       { id: 7, key: 'notes',    label: 'NOTES',    x: 162, y:  34, z: -20, r: 4.4, color: '251,191,36',  hint: 'Browse saved memories & notes' },
       { id: 8, key: 'files',    label: 'FILES',    x:-154, y:  48, z:  18, r: 4.4, color: '125,211,252', hint: 'Browse all indexed PC files' },
       { id: 9, key: 'contacts', label: 'CONTACTS', x: -58, y:-114, z:  54, r: 4.0, color: '94,234,212',  hint: 'Browse saved contacts' },
@@ -677,9 +677,9 @@
       document.getElementById('btnLock').textContent = state.locked ? 'UNLOCK (L)' : 'LOCK (L)';
 
       const db = document.getElementById('dataBadge');
-      if (state.thinking) { db.textContent = 'JARVIS WORKING...'; db.className = 'badge warn'; }
+      if (state.thinking) { db.textContent = 'IDUS WORKING...'; db.className = 'badge warn'; }
       else if (state.wsOnline && state.apiOnline) { db.textContent = 'BRIDGE: WS LIVE'; db.className = 'badge live'; }
-      else if (state.apiOnline) { db.textContent = 'JARVIS LIVE'; db.className = 'badge live'; }
+      else if (state.apiOnline) { db.textContent = 'IDUS LIVE'; db.className = 'badge live'; }
       else if (state.wsOnline) { db.textContent = 'WS LIVE ? API OFF'; db.className = 'badge warn'; }
       else { db.textContent = 'API OFFLINE'; db.className = 'badge warn'; }
 
@@ -772,7 +772,7 @@
       syncUI();
     }
 
-    function showQuickBanner(text, heading = 'JARVIS') {
+    function showQuickBanner(text, heading = 'IDUS') {
       document.getElementById('quickBannerTitle').textContent = heading;
       document.getElementById('quickBannerText').textContent = text;
       document.getElementById('quickBanner').classList.add('open');
@@ -799,7 +799,7 @@
       }
 
       host.innerHTML = state.chatMessages.map((m, idx) => {
-        const who = m.role === 'user' ? 'YOU' : (m.meta || 'JARVIS');
+        const who = m.role === 'user' ? 'YOU' : (m.meta || 'IDUS');
         const bodyHtml = m.role === 'assistant' ? formatMarkdown(m.text) : `<div class="md-block">${esc(m.text)}</div>`;
         const foot = m.role === 'assistant'
           ? `<div class="msg-foot">
@@ -852,13 +852,13 @@
 
     function appendAssistantResponse(replyText, meta, forcePanel = false) {
       const longFormatted = forcePanel || needsReadingPanel(replyText);
-      state.chatMessages.push({ role: 'assistant', text: replyText, meta: meta || 'JARVIS', ts: nowTimeStr() });
+      state.chatMessages.push({ role: 'assistant', text: replyText, meta: meta || 'IDUS', ts: nowTimeStr() });
 
       if (longFormatted || state.chatOpen) {
         openChatDrawer();
         speakReply(replyText, true);
       } else {
-        showQuickBanner(replyText, meta || 'JARVIS');
+        showQuickBanner(replyText, meta || 'IDUS');
         speakReply(replyText, false);
       }
       ripples.push({ r: 95, alpha: 0.95 });
@@ -911,7 +911,7 @@
 
     async function loadModuleItems() {
       const body = document.getElementById('drawerBody');
-      body.innerHTML = '<div class="empty-msg">Scanning Jarvis index...</div>';
+      body.innerHTML = '<div class="empty-msg">Scanning Idus index...</div>';
       const q = document.getElementById('drawerSearch').value.trim();
       const url = state.drawerModule === 'pdfs'
         ? `${API_BASE}/hud/pdfs?limit=80&q=${encodeURIComponent(q)}`
@@ -948,15 +948,15 @@
         const metaRight = item.size ? `${esc(item.size)} • ${esc(item.time_str)}` : esc(item.time_str);
         const subText = item.parent ? item.parent : (item.text !== item.title ? item.text : '');
         const actions = isPdf
-          ? `<button class="mini-btn primary" data-act="select" data-idx="${idx}">${isSel ? 'SELECTED ✓' : 'SELECT FOR JARVIS'}</button>
+          ? `<button class="mini-btn primary" data-act="select" data-idx="${idx}">${isSel ? 'SELECTED ✓' : 'SELECT FOR IDUS'}</button>
              <button class="mini-btn" data-act="sum" data-idx="${idx}">SUMMARIZE</button>
              <button class="mini-btn" data-act="open" data-idx="${idx}">OPEN</button>
              <button class="mini-btn" data-act="reveal" data-idx="${idx}">FOLDER</button>`
           : (item.path
             ? `<button class="mini-btn" data-act="open" data-idx="${idx}">OPEN</button>
                <button class="mini-btn" data-act="reveal" data-idx="${idx}">FOLDER</button>
-               <button class="mini-btn primary" data-act="ask" data-idx="${idx}">ASK JARVIS</button>`
-            : `<button class="mini-btn primary" data-act="ask" data-idx="${idx}">ASK JARVIS</button>`);
+               <button class="mini-btn primary" data-act="ask" data-idx="${idx}">ASK IDUS</button>`
+            : `<button class="mini-btn primary" data-act="ask" data-idx="${idx}">ASK IDUS</button>`);
 
         return `<div class="card ${isSel ? 'selected' : ''}" data-idx="${idx}">
           <div class="card-meta"><span class="card-tag">${esc(item.source)}</span><span>${metaRight}</span></div>
@@ -1018,7 +1018,7 @@
       state.thinking = true;
       state.chatMessages.push({ role: 'user', text: `[PDF: ${pdf.name}]\n${promptText}`, ts: nowTimeStr() });
       openChatDrawer();
-      showQuickBanner(`Reading "${pdf.name}" with Jarvis... (waking llama :8080 takes ~8-12s if asleep)`, 'JARVIS WORKING');
+      showQuickBanner(`Reading "${pdf.name}" with Idus... (waking llama :8080 takes ~8-12s if asleep)`, 'IDUS WORKING');
       syncUI();
 
       try {
@@ -1051,7 +1051,7 @@
       state.thinking = true;
       state.chatMessages.push({ role: 'user', text, ts: nowTimeStr() });
       if (state.chatOpen) renderChatMessages();
-      else showQuickBanner('Thinking... (if llama :8080 was sleeping, first reply takes ~8-12s)', 'JARVIS');
+      else showQuickBanner('Thinking... (if llama :8080 was sleeping, first reply takes ~8-12s)', 'IDUS');
       syncUI();
 
       try {
@@ -1064,11 +1064,11 @@
         const data = await res.json();
         const reply = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '(No reply)';
         hideQuickBanner();
-        appendAssistantResponse(reply, 'JARVIS', false);
+        appendAssistantResponse(reply, 'IDUS', false);
         fetchTelemetry();
       } catch (e) {
         hideQuickBanner();
-        showQuickBanner(`Could not reach Jarvis API (:8095): ${e.message}`, 'CONNECTION ERROR');
+        showQuickBanner(`Could not reach Idus API (:8095): ${e.message}`, 'CONNECTION ERROR');
       } finally {
         state.thinking = false;
         syncUI();
@@ -1331,7 +1331,7 @@
           tip.style.left = `${Math.min(w - 230, p.x + 16)}px`;
           tip.style.top = `${Math.max(12, p.y - 26)}px`;
           tip.textContent = p.isNeo
-            ? `${p.node.label} [${p.node.kind || 'concept'}] • Click to ask Jarvis`
+            ? `${p.node.label} [${p.node.kind || 'concept'}] • Click to ask Idus`
             : `${p.node.label} • ${p.node.hint}`;
         } else { tip.style.display = 'none'; }
 
@@ -1499,7 +1499,7 @@
             syncUI();
           } else if (msg.type === 'reply') {
             hideQuickBanner();
-            appendAssistantResponse(msg.reply || '', msg.meta || 'JARVIS', !!msg.force_panel);
+            appendAssistantResponse(msg.reply || '', msg.meta || 'IDUS', !!msg.force_panel);
           } else if (msg.type === 'open_pdfs') openModuleDrawer('pdfs');
           else if (msg.type === 'open_chat') openChatDrawer();
           else if (msg.type === 'set_panel' && msg.panel) setPanel(msg.panel);
@@ -1999,7 +1999,7 @@
 
   addHTML(`
     <div id="ringLightOverlay"></div>
-    <div id="juDropOverlay">DROP IMAGE OR PDF FOR JARVIS</div>
+    <div id="juDropOverlay">DROP IMAGE OR PDF FOR IDUS</div>
     <div id="juToast"></div>
 
     <div id="jarvisUpgradeBar">
@@ -2068,7 +2068,7 @@
 
   function showReply(text, meta) {
     if (typeof window.appendAssistantResponse === 'function') {
-      window.appendAssistantResponse(text, meta || 'JARVIS', true);
+      window.appendAssistantResponse(text, meta || 'IDUS', true);
     } else {
       openDrawer(meta || 'RESPONSE', `<div class="ju-card"><pre style="white-space:pre-wrap;font-size:11px;">${escapeHtml(text)}</pre></div>`);
     }
@@ -2762,7 +2762,7 @@
     }
   }
 
-  const CMD_HINT_RE = /^(?:(?:hey\s+idus|ok\s+idus|okay\s+idus|idus|hey\s+jarvis|ok\s+jarvis|okay\s+jarvis|jarvis|please|just|can\s+you|could\s+you)\s+)*(?:(?:send|share|forward|take\s+(?:a\s+)?screenshot|screenshot|whatsapp|message|msg|text|dm|tell|draft)\b|(?:make\s+a\s+|start\s+a\s+|place\s+a\s+)?(?:video\s+|voice\s+|audio\s+)?(?:call|dial)\b|(?:set\s+)?(?:[\w.\-\s]{0,20})?(?:volume|vol|audio)\s+(?:to\s+)?\d+|(?:mute|unmute)\b|(?:activate|start|enable|switch\s+to|run|launch|open)?\s*(?:gaming|valorant|valo|study|focus|coding|work|normal|default)\s+mode\b|(?:open|launch|show|start|build|make|create)\b.*\b(?:3d\s*lab|hologram\s*lab|3d\s*hologram|robotic\s*arm|robo\s*arm|roboarm|3d\s*drone|arc\s*reactor|3d\s*sandbox)\b|(?:daily\s+briefing|show\s+(?:my\s+)?briefing|open\s+briefing|my\s+classes|check\s+(?:my\s+)?(?:calendar|emails?|gmail|inbox)|unread\s+emails?)\b|(?:start|begin|stop|end)\s+(?:obs\s+)?recording\b|(?:save\s+replay|save\s+clip|clip\s+that)\b|(?:set\s+)?(?:screen\s+)?brightness\s+(?:to\s+)?\d+|(?:turn\s+)?ring\s*light\s+(?:on|off)\b|(?:enable|disable|toggle)\s+ring\s*light\b|(?:edit|auto[\s-]*edit|auto[\s-]*highlight|trim|slow[\s-]*mo(?:tion)?|add\s+captions?|turn\s+(?:it|this|that|the|my))\b.*|(?:make|do|create|give\s+me)\s+(?:it\s+)?(?:a\s+|an\s+)?(?:good\s+|nice\s+|cool\s+|quick\s+|viral\s+|hype\s+)?(?:edit|highlight|highlights|reel|short|shorts|montage)\b|\bhighlights?\b)/i;
+  const CMD_HINT_RE = /^(?:(?:hey\s+idus|ok\s+idus|okay\s+idus|wake\s+up\s+idus|idus|please|just|can\s+you|could\s+you)\s+)*(?:(?:send|share|forward|take\s+(?:a\s+)?screenshot|screenshot|whatsapp|message|msg|text|dm|tell|draft)\b|(?:make\s+a\s+|start\s+a\s+|place\s+a\s+)?(?:video\s+|voice\s+|audio\s+)?(?:call|dial)\b|(?:set\s+)?(?:[\w.\-\s]{0,20})?(?:volume|vol|audio)\s+(?:to\s+)?\d+|(?:mute|unmute)\b|(?:activate|start|enable|switch\s+to|run|launch|open)?\s*(?:gaming|valorant|valo|study|focus|coding|work|normal|default)\s+mode\b|(?:open|launch|show|start|build|make|create)\b.*\b(?:3d\s*lab|hologram\s*lab|3d\s*hologram|robotic\s*arm|robo\s*arm|roboarm|3d\s*drone|arc\s*reactor|3d\s*sandbox)\b|(?:daily\s+briefing|show\s+(?:my\s+)?briefing|open\s+briefing|my\s+classes|check\s+(?:my\s+)?(?:calendar|emails?|gmail|inbox)|unread\s+emails?)\b|(?:start|begin|stop|end)\s+(?:obs\s+)?recording\b|(?:save\s+replay|save\s+clip|clip\s+that)\b|(?:set\s+)?(?:screen\s+)?brightness\s+(?:to\s+)?\d+|(?:turn\s+)?ring\s*light\s+(?:on|off)\b|(?:enable|disable|toggle)\s+ring\s*light\b|(?:edit|auto[\s-]*edit|auto[\s-]*highlight|trim|slow[\s-]*mo(?:tion)?|add\s+captions?|turn\s+(?:it|this|that|the|my))\b.*|(?:make|do|create|give\s+me)\s+(?:it\s+)?(?:a\s+|an\s+)?(?:good\s+|nice\s+|cool\s+|quick\s+|viral\s+|hype\s+)?(?:edit|highlight|highlights|reel|short|shorts|montage)\b|\bhighlights?\b)/i;
 
   function isLikelyCmd(txt) {
     const raw = (txt || '').trim();
@@ -3002,7 +3002,7 @@
     z-index: 50 !important;
   }
 </style>
-<nav id="jarvisQuickDock" aria-label="Jarvis Quick Navigation">
+<nav id="jarvisQuickDock" aria-label="Idus Quick Navigation">
   <a id="dockOpenWebUI" href="http://127.0.0.1:3000" target="_blank" rel="noopener" title="Open WebUI browser chat (:3000)">OPEN WEBUI</a>
   <a id="dockOpen3D" class="dock-accent" href="http://127.0.0.1:8096/hud/3d" target="_blank" rel="noopener" title="Open 3D Hologram Workbench">3D HOLOGRAM</a>
   <button type="button" id="dockNotes">NOTES</button>
